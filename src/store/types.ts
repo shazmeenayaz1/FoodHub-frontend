@@ -1,6 +1,7 @@
 export interface Banner {
   _id: string;
   title: string;
+  subtitle?: string;
   image: string;
   link?: string;
   createdAt?: string;
@@ -21,6 +22,8 @@ export interface Product {
   name: string;
   description: string;
   price: number;
+  salePrice?: number;
+  discountPercent?: number;
   category: { _id: string; name: string } | string;
   images: string[];
   stock: number;
@@ -32,6 +35,7 @@ export interface CartItem {
   _id: string;
   name: string;
   price: number;
+  originalPrice?: number;
   image: string;
   quantity: number;
   stock: number;

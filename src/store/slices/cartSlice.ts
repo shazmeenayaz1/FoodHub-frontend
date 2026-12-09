@@ -1,5 +1,6 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import { CartItem, Product } from "@/store/types";
+import { fetchProducts } from "@/store/slices/productSlice";
 
 interface CartState {
   items: CartItem[];
@@ -12,7 +13,8 @@ const initialState: CartState = {
 const toCartItem = (product: Product): CartItem => ({
   _id: product._id,
   name: product.name,
-  price: product.price,
+  price: product.salePrice ?? product.price,
+  originalPrice: product.price,
   image: product.images?.[0] ?? "https://via.placeholder.com/300",
   quantity: 1,
   stock: product.stock,
@@ -30,6 +32,9 @@ const cartSlice = createSlice({
       const existing = state.items.find((item) => item._id === action.payload._id);
 
       if (existing) {
+        existing.price = action.payload.salePrice ?? action.payload.price;
+        existing.originalPrice = action.payload.price;
+        existing.stock = action.payload.stock;
         if (existing.quantity < existing.stock) {
           existing.quantity += 1;
         }
@@ -56,6 +61,19 @@ const cartSlice = createSlice({
     clearCart: (state) => {
       state.items = [];
     },
+  },
+  extraReducers: (builder) => {
+    builder.addCase(fetchProducts.fulfilled, (state, action) => {
+      const catalog = new Map(action.payload.map((product) => [product._id, product]));
+      for (const item of state.items) {
+        const product = catalog.get(item._id);
+        if (product) {
+          item.price = product.salePrice ?? product.price;
+          item.originalPrice = product.price;
+          item.stock = product.stock;
+        }
+      }
+    });
   },
 });
 

@@ -11,15 +11,6 @@ interface CategoryState {
   lastFetched: number;
 }
 
-const FALLBACK_CATEGORIES: Category[] = [
-  { _id: "fallback-burgers", name: "Burgers", image: "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400&q=65&fm=jpg&fit=crop" },
-  { _id: "fallback-pizzas", name: "Pizzas", image: "https://images.unsplash.com/photo-1513104890138-7c749659a591?w=400&q=65&fm=jpg&fit=crop" },
-  { _id: "fallback-sandwiches", name: "Sandwiches", image: "https://images.unsplash.com/photo-1528735602780-2552fd46c7af?w=400&q=65&fm=jpg&fit=crop" },
-  { _id: "fallback-tacos", name: "Tacos", image: "https://images.unsplash.com/photo-1551504734-5ee1c4a1479b?w=400&q=65&fm=jpg&fit=crop" },
-  { _id: "fallback-fries", name: "Fries & Sides", image: "https://images.unsplash.com/photo-1573080496219-bb080dd4f877?w=400&q=65&fm=jpg&fit=crop" },
-  { _id: "fallback-chicken", name: "Fried Chicken", image: "https://images.unsplash.com/photo-1626645738196-c2a7c87a8f58?w=400&q=65&fm=jpg&fit=crop" },
-];
-
 const initialState: CategoryState = {
   items: [],
   loading: true,
@@ -43,10 +34,10 @@ export const fetchCategories = createAsyncThunk(
         return rejectWithValue(json.message ?? "Failed to fetch categories");
       }
 
-      const list = json.data?.length ? json.data : FALLBACK_CATEGORIES;
-      if (json.data?.length) {
-        setCachedCategories(json.data);
-        prefetchImages(json.data.map((c) => getImageUrl(c.image, 400)));
+      const list = json.data ?? [];
+      if (list.length > 0) {
+        setCachedCategories(list);
+        prefetchImages(list.map((c) => getImageUrl(c.image, 400)));
       }
       return list;
     } catch (error) {
@@ -80,12 +71,9 @@ const categorySlice = createSlice({
         state.error = null;
         state.lastFetched = Date.now();
       })
-      .addCase(fetchCategories.rejected, (state) => {
+      .addCase(fetchCategories.rejected, (state, action) => {
         state.loading = false;
-        if (state.items.length === 0) {
-          state.items = FALLBACK_CATEGORIES;
-        }
-        state.error = null;
+        state.error = (action.payload as string) ?? "Failed to fetch categories";
       });
   },
 });

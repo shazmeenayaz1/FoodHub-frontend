@@ -52,8 +52,9 @@ function ProductCard({
       ? getDirectImageUrl(rawUri, 400)
       : getImageUrl(rawUri, 400);
 
-  const discount =
-    item.stock > 0 ? `${Math.min(item.stock, 30)}% OFF` : "OUT OF STOCK";
+  const badge = item.stock <= 0
+    ? "OUT OF STOCK"
+    : item.discountPercent ? `${item.discountPercent}% OFF` : null;
 
   return (
     <TouchableOpacity
@@ -87,14 +88,14 @@ function ProductCard({
         />
       </View>
 
-      <View
+      {badge && <View
         style={[
           styles.badge,
           item.stock <= 0 && { backgroundColor: "#6b7280" },
         ]}
       >
-        <Text style={styles.badgeText}>{discount}</Text>
-      </View>
+        <Text style={styles.badgeText}>{badge}</Text>
+      </View>}
 
       <TouchableOpacity style={styles.heart} onPress={onToggleFav}>
         <Ionicons
@@ -109,7 +110,8 @@ function ProductCard({
           {item.name}
         </Text>
         <View style={styles.priceRow}>
-          <Text style={styles.price}>Rs. {item.price}</Text>
+          <Text style={styles.price}>Rs. {item.salePrice ?? item.price}</Text>
+          {!!item.discountPercent && <Text style={styles.originalPrice}>Rs. {item.price}</Text>}
         </View>
       </View>
     </TouchableOpacity>
@@ -293,8 +295,15 @@ const styles = StyleSheet.create({
   },
   priceRow: {
     flexDirection: "row",
-    marginTop: 6,
+    flexWrap: "wrap",
     alignItems: "center",
+    columnGap: 6,
+    marginTop: 6,
+  },
+  originalPrice: {
+    color: "#737373",
+    fontSize: 12,
+    textDecorationLine: "line-through",
   },
   price: {
     color: "#059669",

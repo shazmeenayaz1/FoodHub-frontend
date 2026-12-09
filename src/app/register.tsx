@@ -123,8 +123,9 @@ export default function Register() {
         showsVerticalScrollIndicator={false}
       >
         <Image
-          source={require("../../assets/images/slogoo.png")}
+          source={require("../../assets/images/foodicon.png")}
           style={styles.logo}
+          contentFit="contain"
         />
 
         <Text style={styles.heading}>Create Account</Text>
@@ -238,7 +239,6 @@ const styles = StyleSheet.create({
   logo: {
     width: 90,
     height: 90,
-    resizeMode: "contain",
     alignSelf: "center",
     marginBottom: 10,
   },

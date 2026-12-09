@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -10,14 +10,16 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import BackBar from "@/components/backbar";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { clearCart } from "@/store/slices/cartSlice";
+import { fetchProducts } from "@/store/slices/productSlice";
 import { saveOrder, Order } from "@/config/orders";
 import { getImageUrl } from "@/config/image";
 import { showAlert, showConfirm } from "@/config/dialog";
 import { useThemeColors } from "@/config/theme";
+import { parseDeliveryLocation } from "@/config/deliveryLocation";
 
 const paramStr = (val: string | string[] | undefined, fallback = ""): string =>
   Array.isArray(val) ? val[0] ?? fallback : val ?? fallback;
@@ -26,30 +28,41 @@ export default function Checkout() {
   const params = useLocalSearchParams();
   const theme = useThemeColors();
   const name = paramStr(params.name, "User");
-  const street = paramStr(params.street, "No Address");
+  const street = paramStr(params.street);
+  const area = paramStr(params.area);
+  const society = paramStr(params.society);
   const phone = paramStr(params.phone, "N/A");
   const city = paramStr(params.city, "");
   const state = paramStr(params.state, "");
-  const zipCode = paramStr(params.zipCode, "");
-  const country = paramStr(params.country, "");
+  const location = parseDeliveryLocation(paramStr(params.latitude), paramStr(params.longitude));
+  const address = [street, society, area, city, state].filter(Boolean).join(", ");
 
   const cartItems = useAppSelector((state) => state.cart.items);
   const user = useAppSelector((state) => state.auth.user);
   const token = useAppSelector((state) => state.auth.token);
   const dispatch = useAppDispatch();
+  const [placing, setPlacing] = useState(false);
+  const placingRef = useRef(false);
+  const pendingOrderId = useRef<string | null>(null);
+  useFocusEffect(useCallback(() => {
+    void dispatch(fetchProducts());
+  }, [dispatch]));
 
-  const subtotal = cartItems.reduce(
-    (sum, item) => sum + item.price * item.quantity,
+  const subtotalCents = cartItems.reduce(
+    (sum, item) => sum + Math.round((item.originalPrice ?? item.price) * 100) * item.quantity,
     0
   );
+  const saleTotalCents = cartItems.reduce((sum, item) => sum + Math.round(item.price * 100) * item.quantity, 0);
+  const subtotal = subtotalCents / 100;
   const deliveryFee = subtotal > 0 ? 200 : 0;
-  const discount = 0;
-  const grandTotal = subtotal + deliveryFee - discount;
+  const discount = (subtotalCents - saleTotalCents) / 100;
+  const grandTotal = (saleTotalCents + deliveryFee * 100) / 100;
 
   const payment = "Cash on Delivery";
 
   const handlePlaceOrder = async () => {
-    if (!user) {
+    if (placingRef.current) return;
+    if (!user || !token) {
       showConfirm(
         "Login Required",
         "Please login to your account before placing an order. Your order will only be confirmed after you login.",
@@ -73,13 +86,14 @@ export default function Checkout() {
       return;
     }
 
-    if (street === "No Address" || !street.trim()) {
+    if (!location && !street.trim()) {
       showAlert("Missing Address", "Please add your shipping address first.");
       router.push("/shippingaddress");
       return;
     }
 
-    const orderId = "SK" + Math.floor(10000 + Math.random() * 90000);
+    const orderId = pendingOrderId.current ?? ("SK" + Date.now() + Math.floor(Math.random() * 1000));
+    pendingOrderId.current = orderId;
     const order: Order = {
       orderId,
       userId: user?._id,
@@ -99,21 +113,30 @@ export default function Checkout() {
       payment,
       name,
       street,
+      area,
+      society,
       phone,
       city,
       state,
-      zipCode,
-      country,
+      location,
       status: "Placed",
       date: new Date().toISOString(),
     };
 
-    await saveOrder(order, token ?? undefined);
-    dispatch(clearCart());
-    router.replace({
-      pathname: "/ordersucces",
-      params: { orderId },
-    });
+    placingRef.current = true;
+    setPlacing(true);
+    try {
+      await saveOrder(order, token);
+      dispatch(clearCart());
+      void dispatch(fetchProducts());
+      router.replace({ pathname: "/ordersucces", params: { orderId } });
+    } catch (error) {
+      await dispatch(fetchProducts());
+      showAlert("Could Not Place Order", error instanceof Error ? error.message : "Please try again.");
+    } finally {
+      placingRef.current = false;
+      setPlacing(false);
+    }
   };
 
   return (
@@ -139,10 +162,14 @@ export default function Checkout() {
             </TouchableOpacity>
           </View>
 
-          <Text style={[styles.address, { color: theme.subText }]}>
-            {street}
-            {city ? `, ${city}` : ""}
-          </Text>
+          {(address || !location) && (
+            <Text style={[styles.address, { color: theme.subText }]}>
+              {address || "No Address"}
+            </Text>
+          )}
+          {location && (
+            <Text style={[styles.address, { color: theme.subText }]}>Delivery pin attached</Text>
+          )}
 
           <Text style={[styles.phone, { color: theme.subText }]}>{phone}</Text>
         </View>
@@ -266,9 +293,10 @@ export default function Checkout() {
         <TouchableOpacity
           style={styles.orderButton}
           onPress={handlePlaceOrder}
+          disabled={placing}
         >
           <Ionicons name="bag-check-outline" size={22} color="#fff" />
-          <Text style={styles.orderText}>Place Order</Text>
+          <Text style={styles.orderText}>{placing ? "Placing Order…" : "Place Order"}</Text>
         </TouchableOpacity>
 
         <View style={{ height: 40 }} />

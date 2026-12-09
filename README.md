@@ -13,8 +13,12 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
 2. Start the app
 
    ```bash
-   npx expo start
+   npm start
    ```
+
+   For web development on Windows, run `npm run web` and open the local URL
+   printed in the terminal. If FoodHub is already running on port 8081,
+   the command prints its URL so you can reuse that server.
 
 In the output, you'll find options to open the app in a
 

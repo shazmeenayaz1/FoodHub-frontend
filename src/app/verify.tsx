@@ -11,7 +11,7 @@ import {
   ScrollView,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams, type Href } from "expo-router";
 import { apiPost } from "@/config/api";
 import BackBar from "@/components/backbar";
 import { useAppDispatch } from "@/store/hooks";
@@ -21,10 +21,13 @@ import { showAlert } from "@/config/dialog";
 import { showToast } from "@/config/toast";
 
 export default function Verify() {
-  const { email: paramEmail, autoResend } = useLocalSearchParams<{
+  const { email: paramEmail, autoResend, mode, redirect } = useLocalSearchParams<{
     email?: string | string[];
     autoResend?: string | string[];
+    mode?: string;
+    redirect?: string;
   }>();
+  const isLogin = mode === "login";
   const initialEmail = Array.isArray(paramEmail)
     ? paramEmail[0] ?? ""
     : paramEmail ?? "";
@@ -47,7 +50,7 @@ export default function Verify() {
         email: initialEmail.trim().toLowerCase(),
       })
         .then(() => showToast("A fresh verification code has been sent."))
-        .catch(() => {})
+        .catch((error) => showAlert("Could Not Send Code", error.message || "Please try Resend Code."))
         .finally(() => setResending(false));
     }
   }, [shouldAutoResend, initialEmail]);
@@ -57,25 +60,26 @@ export default function Verify() {
       showAlert("Missing Email", "Please enter your email address.");
       return;
     }
-    if (code.trim().length < 6) {
+    if (!/^\d{6}$/.test(code.trim())) {
       showAlert("Invalid Code", "Please enter the 6-digit code.");
       return;
     }
     setLoading(true);
     try {
-      const res = await apiPost<AuthUser>("/auth/verify", {
+      const res = await apiPost<AuthUser>(isLogin ? "/auth/verify-login" : "/auth/verify", {
         email: resolvedEmail,
         code: code.trim(),
       });
 
-      if (res.token && res.data) {
-        const user: AuthUser = res.data;
-        dispatch(setAuth({ user, token: res.token }));
-        await saveSession({ token: res.token, user });
+      if (!res.token || !res.data) {
+        throw new Error("The server did not return a login session.");
       }
+      const user: AuthUser = res.data;
+      await saveSession({ token: res.token, user });
+      dispatch(setAuth({ user, token: res.token }));
 
       showToast("Email verified! You are now logged in.");
-      router.replace("/");
+      router.replace(redirect ? redirect as Href : "/");
     } catch (error: any) {
       showAlert(
         "Verification Failed",
@@ -93,7 +97,7 @@ export default function Verify() {
     }
     setResending(true);
     try {
-      await apiPost("/auth/resend-verify", { email: resolvedEmail });
+      await apiPost(isLogin ? "/auth/login-code" : "/auth/resend-verify", { email: resolvedEmail });
       showToast("A new verification code has been sent.");
     } catch (error: any) {
       showAlert("Error", error.message || "Could not resend code");
@@ -148,7 +152,7 @@ export default function Verify() {
         <TouchableOpacity
           style={styles.button}
           onPress={handleVerify}
-          disabled={loading}
+          disabled={loading || resending}
         >
           {loading ? (
             <ActivityIndicator color="#fff" />
@@ -159,7 +163,7 @@ export default function Verify() {
 
         <TouchableOpacity
           onPress={handleResend}
-          disabled={resending}
+          disabled={resending || loading}
           style={styles.resendBtn}
         >
           {resending ? (

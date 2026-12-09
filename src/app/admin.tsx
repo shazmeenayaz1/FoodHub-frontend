@@ -1,12 +1,14 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   View,
   Text,
+  TextInput,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
+  Linking,
   useWindowDimensions,
 } from "react-native";
 import { Image } from "expo-image";
@@ -17,13 +19,14 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { logout } from "@/store/slices/authSlice";
 import { fetchBanners } from "@/store/slices/bannerSlice";
 import { fetchCategories } from "@/store/slices/categorySlice";
-import { fetchProducts } from "@/store/slices/productSlice";
+import { fetchProducts, updateCatalogDiscount, withProductDiscount } from "@/store/slices/productSlice";
 import { clearSession } from "@/config/session";
 import { apiGet, apiPatch, buildApiUrl, API_PATHS } from "@/config/api";
 import { resolveImage } from "@/config/image";
 import { showAlert, showConfirm } from "@/config/dialog";
 import { showToast } from "@/config/toast";
-import { getAdminOrdersList } from "@/config/orders";
+import { getAdminOrdersList, orderStatusLabel } from "@/config/orders";
+import MaintenanceSetting from "@/components/maintenance-setting";
 
 const GAP = 12;
 const ORDER_STATUSES = [
@@ -34,19 +37,18 @@ const ORDER_STATUSES = [
   "Cancelled",
 ];
 
-const DEFAULT_AVATAR =
-  "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=400&auto=format&fit=crop&q=80";
 const DEFAULT_FOOD_IMG =
   "https://images.unsplash.com/photo-1550547660-d9450f859349?w=800&auto=format&fit=crop&q=80";
 
-type TabType = "dashboard" | "products" | "categories" | "banners" | "orders";
+type TabType = "dashboard" | "products" | "categories" | "banners" | "orders" | "settings";
 
 const TABS: { key: TabType; label: string; icon: string }[] = [
-  { key: "dashboard", label: "Dashboard", icon: "speedometer-outline" },
+  { key: "dashboard", label: "Overview", icon: "grid-outline" },
+  { key: "orders", label: "Orders", icon: "receipt-outline" },
   { key: "products", label: "Products", icon: "fast-food-outline" },
   { key: "categories", label: "Categories", icon: "grid-outline" },
   { key: "banners", label: "Banners", icon: "image-outline" },
-  { key: "orders", label: "Orders", icon: "receipt-outline" },
+  { key: "settings", label: "Settings", icon: "settings-outline" },
 ];
 
 const nf = new Intl.NumberFormat("en-US");
@@ -57,6 +59,17 @@ const fmtNum = (v: any) => {
 };
 
 export default function AdminDashboard() {
+  const { user, token } = useAppSelector((state) => state.auth);
+  if (user?.role === "admin" && token) return <AdminDashboardContent />;
+  return (
+    <View style={styles.loader}>
+      <Text style={styles.loaderText}>Admin sign-in required.</Text>
+      <AddButton label="Sign in" onPress={() => router.replace("/login")} />
+    </View>
+  );
+}
+
+function AdminDashboardContent() {
   const dispatch = useAppDispatch();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -66,8 +79,24 @@ export default function AdminDashboard() {
   const { user, token } = useAppSelector((state) => state.auth);
 
   const [activeTab, setActiveTab] = useState<TabType>("dashboard");
+  const [orderSearch, setOrderSearch] = useState("");
+  const [orderFilter, setOrderFilter] = useState("");
+  const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
+  const [updatingOrder, setUpdatingOrder] = useState<string | null>(null);
+  const orderUpdatePending = useRef(false);
+  const [productSearch, setProductSearch] = useState("");
+  const [productCategory, setProductCategory] = useState("");
+  const [discountScope, setDiscountScope] = useState<"all" | "selected">("all");
+  const [discountInput, setDiscountInput] = useState("");
+  const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
+  const [savingDiscount, setSavingDiscount] = useState(false);
+  const [discountStatus, setDiscountStatus] = useState("");
+  const [discountedOnly, setDiscountedOnly] = useState(false);
+  const discountPending = useRef(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const contentScroll = useRef<ScrollView>(null);
 
   const [stats, setStats] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
@@ -82,39 +111,43 @@ export default function AdminDashboard() {
       apiGet<any>(API_PATHS.products.list).catch(() => null),
       apiGet<any>(API_PATHS.categories.list).catch(() => null),
       apiGet<any>(API_PATHS.banners.list).catch(() => null),
-      getAdminOrdersList(token || undefined).catch(() => []),
+      getAdminOrdersList(token || undefined).catch(() => null),
     ]);
 
+    setLoadFailed(!s?.success || !p?.success || !c?.success || !b?.success || allOrdersList === null);
     if (p?.data) setProducts(p.data);
     if (c?.data) setCategories(c.data);
     if (b?.data) setBanners(b.data);
-    setOrders(allOrdersList);
+    if (allOrdersList) setOrders(allOrdersList);
 
-    const totalRev = allOrdersList.reduce((sum, ord) => sum + (Number(ord.grandTotal) || 0), 0);
-    const totalSalesQty = allOrdersList.reduce((sum, ord) => {
+    const currentOrders = allOrdersList ?? [];
+    const totalRev = currentOrders.reduce((sum, ord) => sum + (Number(ord.grandTotal) || 0), 0);
+    const totalSalesQty = currentOrders.reduce((sum, ord) => {
       return sum + (ord.items ? ord.items.reduce((iSum, item) => iSum + (Number(item.quantity) || 1), 0) : 0);
     }, 0);
     const averageSale =
-      allOrdersList.length > 0 ? Math.round(totalRev / allOrdersList.length) : 0;
+      currentOrders.length > 0 ? Math.round(totalRev / currentOrders.length) : 0;
 
     if (s?.data) {
       setStats({
         ...s.data,
         totalProducts: p?.data?.length ?? s.data.totalProducts ?? 0,
-        totalOrders: Math.max(s.data.totalOrders || 0, allOrdersList.length),
+        totalOrders: Math.max(s.data.totalOrders || 0, currentOrders.length),
         totalRevenue: totalRev > 0 ? totalRev : (s.data.totalRevenue || 0),
         totalSales: totalSalesQty > 0 ? totalSalesQty : (s.data.totalSales || 0),
         averageSales: averageSale > 0 ? averageSale : (s.data.averageSales || 0),
       });
     } else {
-      setStats({
-        totalProducts: p?.data?.length || 0,
-        totalOrders: allOrdersList.length,
-        totalClients: 1,
-        totalRevenue: totalRev,
-        totalSales: totalSalesQty,
-        averageSales: averageSale,
-      });
+      setStats((previous: any) => ({
+        ...previous,
+        totalProducts: p?.data?.length ?? previous?.totalProducts,
+        ...(allOrdersList && {
+          totalOrders: currentOrders.length,
+          totalRevenue: totalRev,
+          totalSales: totalSalesQty,
+          averageSales: averageSale,
+        }),
+      }));
     }
   }, [token]);
 
@@ -123,16 +156,90 @@ export default function AdminDashboard() {
   useFocusEffect(
     useCallback(() => {
       (async () => {
-        await loadAll();
-        setLoading(false);
+        try {
+          await loadAll();
+        } catch {
+          setLoadFailed(true);
+        } finally {
+          setLoading(false);
+        }
       })();
     }, [loadAll])
   );
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await loadAll();
-    setRefreshing(false);
+    try {
+      await loadAll();
+    } catch {
+      setLoadFailed(true);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const openTab = (tab: TabType) => {
+    setActiveTab(tab);
+    contentScroll.current?.scrollTo({ y: 0, animated: false });
+  };
+
+  const applyDiscount = () => {
+    if (discountPending.current) return;
+    const entered = discountInput.trim();
+    const percent = Number(entered);
+    if (!/^\d{1,3}$/.test(entered) || percent > 100) {
+      showAlert("Invalid Discount", "Enter a whole percentage from 0 to 100.");
+      return;
+    }
+    if (!token || (discountScope === "selected" && selectedProducts.length === 0)) {
+      showAlert("Discount Not Applied", token ? "Select at least one product." : "Please log in as admin.");
+      return;
+    }
+    const target = discountScope === "all" ? "all current products" : `${selectedProducts.length} selected products`;
+    showConfirm("Apply Discount", percent === 0 ? `Remove discounts from ${target}?` : `Set a ${percent}% discount for ${target}?`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Apply",
+        onPress: async () => {
+          if (discountPending.current) return;
+          discountPending.current = true;
+          setSavingDiscount(true);
+          setDiscountStatus("");
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          try {
+            const productIds = discountScope === "selected" ? selectedProducts : null;
+            const result = await apiPatch<{ matched: number }>("/admin/discounts", {
+              scope: discountScope,
+              productIds,
+              percent,
+            }, token, controller.signal);
+            if (!result.success || !result.data?.matched) {
+              throw new Error("No matching products were updated.");
+            }
+            const ids = productIds ? new Set(productIds) : null;
+            setProducts((current) => current.map((product) =>
+              !ids || ids.has(product._id) ? withProductDiscount(product, percent) : product
+            ));
+            dispatch(updateCatalogDiscount({ percent, productIds }));
+            setSelectedProducts([]);
+            setDiscountInput("");
+            setDiscountStatus(percent === 0
+              ? `Discount removed from ${result.data.matched} products.`
+              : `${percent}% off saved for ${result.data.matched} products.`);
+          } catch (error) {
+            const message = controller.signal.aborted
+              ? "Could not confirm the save. Refresh the products before trying again."
+              : error instanceof Error ? error.message : "Please try again.";
+            showAlert("Could Not Confirm Discount", message);
+          } finally {
+            clearTimeout(timer);
+            discountPending.current = false;
+            setSavingDiscount(false);
+          }
+        },
+      },
+    ]);
   };
 
   const handleLogout = async () => {
@@ -176,37 +283,57 @@ export default function AdminDashboard() {
       showAlert("Local Order", "This order is only saved locally and cannot be synced to the server yet.");
       return;
     }
+    if (orderUpdatePending.current) return;
+    orderUpdatePending.current = true;
+    setUpdatingOrder(order._id);
     try {
-      await apiPatch(
+      const result = await apiPatch<{ status: string; emailSent?: boolean }>(
         API_PATHS.admin.updateStatus(order._id),
         { status: nextStatus },
         token || undefined
       );
+      if (!result.success || !result.data) throw new Error(result.message || "Could not update order status");
+      const { status, emailSent } = result.data;
       setOrders((prev) =>
-        prev.map((o) => (o._id === order._id ? { ...o, status: nextStatus } : o))
+        prev.map((o) => (o._id === order._id ? { ...o, status } : o))
       );
-      showToast(`Order updated to ${nextStatus}`);
+      if (emailSent === false) {
+        showAlert("Order Status Saved", `Marked ${orderStatusLabel(status)}. The customer email could not be sent. The status is visible in Orders.`);
+      } else {
+        showToast(emailSent ? `Marked ${orderStatusLabel(status)}. Customer emailed.` : "Order status is up to date.");
+      }
     } catch (e: any) {
       showAlert("Error", e?.message || "Could not update order status");
+    } finally {
+      orderUpdatePending.current = false;
+      setUpdatingOrder(null);
     }
   };
 
-  // ---------- Derived metric cards (dynamic) ----------
+  const activeDiscounts = products.filter((product) => Number(product.discountPercent) > 0).length;
   const metrics = [
-    { label: "Total Products", value: fmtNum(stats?.totalProducts), icon: "fast-food-outline", color: "#ff6600", bg: "#fff1e6" },
-    { label: "Total Orders", value: fmtNum(stats?.totalOrders), icon: "receipt-outline", color: "#3b82f6", bg: "#eaf2fe" },
-    { label: "Total Users", value: fmtNum(stats?.totalClients), icon: "people-outline", color: "#22c55e", bg: "#e8f9ef" },
-    { label: "Total Revenue", value: `Rs. ${fmtNum(stats?.totalRevenue)}`, icon: "cash-outline", color: "#8b5cf6", bg: "#f1ebfe" },
-    { label: "Total Sales", value: fmtNum(stats?.totalSales), icon: "cart-outline", color: "#ec4899", bg: "#fdeaf4" },
-    { label: "Average Sale", value: `Rs. ${fmtNum(stats?.averageSales)}`, icon: "trending-up-outline", color: "#14b8a6", bg: "#e5faf6" },
-    { label: "Categories", value: fmtNum(categories.length), icon: "grid-outline", color: "#6366f1", bg: "#eef0fe" },
-    { label: "Banners", value: fmtNum(banners.length), icon: "image-outline", color: "#f59e0b", bg: "#fef3e0" },
-  ];
+    { label: "Total Users", value: stats?.totalClients, icon: "people-outline", tab: null },
+    { label: "Total Orders", value: stats?.totalOrders, icon: "receipt-outline", tab: "orders" },
+    { label: "Open Orders", value: orders.filter((order) => !["Delivered", "Cancelled"].includes(order.status)).length, icon: "time-outline", tab: "orders" },
+    { label: "Products", value: products.length, icon: "fast-food-outline", tab: "products" },
+    { label: "Products on Sale", value: activeDiscounts, icon: "pricetag-outline", tab: "products" },
+    { label: "Categories", value: categories.length, icon: "grid-outline", tab: "categories" },
+  ] as const;
 
-  // Financial breakdown (revenue)
   const revenue = Number(stats?.totalRevenue || 0);
   const salesQty = Number(stats?.totalSales || 0);
-  const revPct = Math.max(20, Math.min(100, Math.round((revenue / Math.max(revenue, 1)) * 100)));
+  const searchTerm = productSearch.trim().toLowerCase();
+  const visibleProducts = products.filter((product) =>
+    (!discountedOnly || Number(product.discountPercent) > 0) &&
+    (!productCategory || String(product.category?._id ?? product.category) === productCategory) &&
+    (!searchTerm || String(product.name).toLowerCase().includes(searchTerm))
+  );
+  const orderTerm = orderSearch.trim().toLowerCase().replace(/^#/, "");
+  const visibleOrders = orders.filter((order) =>
+    (!orderFilter || (order.status || "Placed") === orderFilter) &&
+    (!orderTerm || [order.orderId, order.name, order.userName, order.phone, order.userEmail]
+      .some((value) => typeof value === "string" && value.toLowerCase().includes(orderTerm)))
+  );
 
   const initials = (name?: string) =>
     (name || "A")
@@ -218,11 +345,11 @@ export default function AdminDashboard() {
 
   const statusColor = (st?: string) => {
     switch ((st || "").toLowerCase()) {
-      case "delivered": return "#16a34a";
-      case "cancelled": return "#dc2626";
-      case "preparing": return "#f59e0b";
-      case "out for delivery": return "#3b82f6";
-      default: return "#ff6600";
+      case "delivered": return "#7f7f7f";
+      case "cancelled": return "#4d4d4d";
+      case "preparing": return "#a6a6a6";
+      case "out for delivery": return "#7b7b7b";
+      default: return "#111111";
     }
   };
 
@@ -237,19 +364,17 @@ export default function AdminDashboard() {
               router.canGoBack() ? router.back() : router.replace("/")
             }
             hitSlop={8}
+            accessibilityLabel="Back to store"
           >
-            <Ionicons name="arrow-back" size={22} color="#111827" />
+            <Ionicons name="arrow-back" size={22} color="#ffffff" />
           </TouchableOpacity>
-          <View style={{ marginLeft: 10 }}>
-            <Text style={styles.headerTitle}>Admin Panel</Text>
-            <Text style={styles.headerSubtitle}>Welcome, {user?.name || "Admin"} 👋</Text>
+          <View style={styles.headerIdentity}>
+            <Text style={styles.headerTitle}>FoodHub Admin</Text>
+            <Text style={styles.headerSubtitle} numberOfLines={1}>{user?.name || "Admin"}</Text>
           </View>
         </View>
         <View style={styles.headerActions}>
-          <TouchableOpacity style={styles.avatarWrap} onPress={() => router.push("/profile")}>
-            <Image source={{ uri: resolveImage(user?.image, DEFAULT_AVATAR) }} style={styles.avatar} />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+          <TouchableOpacity accessibilityLabel="Log out" style={styles.logoutBtn} onPress={handleLogout}>
             <Ionicons name="log-out-outline" size={18} color="#ffffff" />
           </TouchableOpacity>
         </View>
@@ -268,9 +393,11 @@ export default function AdminDashboard() {
               <TouchableOpacity
                 key={t.key}
                 style={[styles.tabPill, active && styles.tabPillActive]}
-                onPress={() => setActiveTab(t.key)}
+                onPress={() => openTab(t.key)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
               >
-                <Ionicons name={t.icon as any} size={15} color={active ? "#ffffff" : "#6b7280"} />
+                <Ionicons name={t.icon as any} size={15} color={active ? "#ffffff" : "#727272"} />
                 <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{t.label}</Text>
               </TouchableOpacity>
             );
@@ -280,131 +407,95 @@ export default function AdminDashboard() {
 
       {/* ===================== Content ===================== */}
       <ScrollView
+        ref={contentScroll}
         style={styles.scrollContent}
         contentContainerStyle={styles.scrollInner}
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#ff6600"]} />
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#111111"]} />
         }
       >
-        {loading && !refreshing ? (
+        {activeTab === "settings" && token ? (
+          <MaintenanceSetting token={token} />
+        ) : loading && !refreshing ? (
           <View style={styles.loader}>
-            <ActivityIndicator size="large" color="#ff6600" />
+            <ActivityIndicator size="large" color="#111111" />
             <Text style={styles.loaderText}>Loading dashboard…</Text>
           </View>
         ) : (
           <>
+            {loadFailed && (
+              <View style={styles.loadNotice}>
+                <Ionicons name="alert-circle-outline" size={20} color="#474747" />
+                <Text style={styles.loadNoticeText} accessibilityLiveRegion="polite">
+                  Some dashboard data could not be loaded.
+                </Text>
+                <TouchableOpacity disabled={refreshing} onPress={onRefresh} accessibilityRole="button">
+                  <Text style={styles.loadNoticeAction}>{refreshing ? "Retrying…" : "Retry"}</Text>
+                </TouchableOpacity>
+              </View>
+            )}
             {/* ============ DASHBOARD ============ */}
             {activeTab === "dashboard" && (
               <View>
                 <View style={styles.sectionHeaderRow}>
                   <Text style={styles.sectionTitle}>Overview</Text>
-                  <Text style={styles.sectionCount}>{metrics.length} metrics</Text>
+                  <AddButton label="Add product" onPress={() => router.push("/adminadd?type=product")} />
+                </View>
+
+                <View style={styles.revenueCard}>
+                  <View style={styles.revenueHeading}>
+                    <Ionicons name="cash-outline" size={21} color="#dddddd" />
+                    <Text style={styles.revenueLabel}>Total revenue</Text>
+                  </View>
+                  <Text style={styles.revenueValue}>Rs. {fmtNum(revenue)}</Text>
+                  <View style={styles.revenueStats}>
+                    <View style={styles.revenueStat}>
+                      <Text style={styles.revenueStatValue}>{fmtNum(salesQty)}</Text>
+                      <Text style={styles.revenueLabel}>Items sold</Text>
+                    </View>
+                    <View style={styles.revenueStat}>
+                      <Text style={styles.revenueStatValue}>Rs. {fmtNum(stats?.averageSales)}</Text>
+                      <Text style={styles.revenueLabel}>Average order</Text>
+                    </View>
+                  </View>
                 </View>
 
                 {/* Metric cards grid */}
                 <View style={styles.metricsGrid}>
-                  {metrics.map((m, i) => (
-                    <View key={i} style={[styles.metricCard, { width: cardWidth }]}>
-                      <View style={[styles.metricIcon, { backgroundColor: m.bg }]}>
-                        <Ionicons name={m.icon as any} size={20} color={m.color} />
-                      </View>
-                      <Text style={styles.metricValue}>{m.value}</Text>
-                      <Text style={styles.metricLabel}>{m.label}</Text>
-                    </View>
-                  ))}
+                  {metrics.map(({ label, value, icon, tab }) => {
+                    const content = (
+                      <>
+                        <View style={styles.metricTop}>
+                          <View style={styles.metricIcon}>
+                            <Ionicons name={icon} size={19} color="#111111" />
+                          </View>
+                          {tab && <Ionicons name="arrow-forward-outline" size={16} color="#595959" />}
+                        </View>
+                        <Text style={styles.metricValue}>{value == null ? "—" : fmtNum(value)}</Text>
+                        <Text style={styles.metricLabel}>{label}</Text>
+                      </>
+                    );
+                    const cardStyle = [styles.metricCard, { width: cardWidth }];
+                    return tab ? (
+                      <TouchableOpacity key={label} accessibilityRole="button" style={cardStyle}
+                        onPress={() => {
+                          if (tab === "products") {
+                            setProductSearch("");
+                            setProductCategory("");
+                            setDiscountedOnly(label === "Products on Sale");
+                          }
+                          openTab(tab);
+                        }}
+                      >
+                        {content}
+                      </TouchableOpacity>
+                    ) : (
+                      <View key={label} style={cardStyle}>{content}</View>
+                    );
+                  })}
                 </View>
 
-                {/* Financial breakdown */}
-                <View style={styles.sectionHeaderRow}>
-                  <Text style={styles.sectionTitle}>Financial Breakdown</Text>
-                  <Text style={styles.sectionCount}>Revenue</Text>
-                </View>
-                <View style={styles.card}>
-                  <View style={styles.financeTopRow}>
-                    <View style={styles.financeBlock}>
-                      <Text style={styles.financeLabel}>Total Revenue</Text>
-                      <Text style={styles.financeValue}>Rs. {fmtNum(revenue)}</Text>
-                    </View>
-                    <View style={styles.financeBlockRight}>
-                      <View style={styles.financePill}>
-                        <Ionicons name="cart-outline" size={14} color="#ec4899" />
-                        <Text style={styles.financePillText}>{fmtNum(salesQty)} Sales</Text>
-                      </View>
-                      <View style={styles.financePill}>
-                        <Ionicons name="trending-up-outline" size={14} color="#14b8a6" />
-                        <Text style={styles.financePillText}>Avg Rs. {fmtNum(stats?.averageSales)}</Text>
-                      </View>
-                    </View>
-                  </View>
-                  <View style={styles.revBarTrack}>
-                    <View style={[styles.revBarFill, { width: `${revPct}%` }]} />
-                  </View>
-                  <View style={styles.revBarLabels}>
-                    <Text style={styles.revBarLabel}>0</Text>
-                    <Text style={styles.revBarLabel}>Rs. {fmtNum(revenue)}</Text>
-                  </View>
-                </View>
-
-                {/* Trending items */}
-                <View style={styles.sectionHeaderRow}>
-                  <Text style={styles.sectionTitle}>Trending Items</Text>
-                  <Text style={styles.sectionCount}>{stats?.trendingItems?.length || 0}</Text>
-                </View>
-                <View style={styles.card}>
-                  {(stats?.trendingItems || []).length === 0 ? (
-                    <EmptyState icon="flame-outline" text="No trending items yet" />
-                  ) : (
-                    stats?.trendingItems.map((item: any) => (
-                      <View key={item._id} style={styles.listRow}>
-                        <Image source={{ uri: resolveImage(item.image, DEFAULT_FOOD_IMG) }} style={styles.listImg} />
-                        <View style={styles.listInfo}>
-                          <Text style={styles.listTitle} numberOfLines={1}>{item.name}</Text>
-                          <Text style={styles.listSubtitle}>{item.brand}</Text>
-                        </View>
-                        <View style={styles.listRight}>
-                          <Text style={styles.listValue}>{item.sales}</Text>
-                          <Text style={[styles.growthBadge, item.isPositive ? styles.growthPos : styles.growthNeg]}>
-                            {item.growth}
-                          </Text>
-                        </View>
-                      </View>
-                    ))
-                  )}
-                </View>
-
-                {/* Recent orders */}
-                <View style={styles.sectionHeaderRow}>
-                  <Text style={styles.sectionTitle}>Recent Orders</Text>
-                  <TouchableOpacity onPress={() => setActiveTab("orders")}>
-                    <Text style={styles.sectionCount}>{orders.length} View All →</Text>
-                  </TouchableOpacity>
-                </View>
-                <View style={styles.card}>
-                  {orders.length === 0 ? (
-                    <EmptyState icon="receipt-outline" text="No orders yet" />
-                  ) : (
-                    orders.slice(0, 6).map((o: any, idx: number) => (
-                      <View key={o._id || o.orderId || `recent-${idx}`} style={styles.listRow}>
-                        <View style={styles.initialsAvatar}>
-                          <Text style={styles.initialsText}>{initials(o.shipping?.name || o.name || o.userName || o.user?.name)}</Text>
-                        </View>
-                        <View style={styles.listInfo}>
-                          <Text style={styles.listTitle} numberOfLines={1}>{o.shipping?.name || o.name || o.userName || o.user?.name || "Customer"}</Text>
-                          <Text style={styles.listSubtitle}>
-                            {new Date(o.createdAt || o.date || Date.now()).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} · #{o.orderId || String(o._id || "").slice(-6)}
-                          </Text>
-                        </View>
-                        <View style={styles.listRight}>
-                          <Text style={styles.listValue}>Rs. {fmtNum(o.grandTotal)}</Text>
-                          <Text style={[styles.statusBadge, { color: statusColor(o.status), backgroundColor: statusColor(o.status) + "1a" }]}>
-                            {o.status || "Placed"}
-                          </Text>
-                        </View>
-                      </View>
-                    ))
-                  )}
-                </View>
               </View>
             )}
 
@@ -414,33 +505,124 @@ export default function AdminDashboard() {
                 <View style={styles.sectionHeaderRow}>
                   <Text style={styles.sectionTitle}>Products</Text>
                   <View style={styles.sectionHeaderRight}>
-                    <Text style={styles.sectionCount}>{products.length}</Text>
+                    <Text style={styles.sectionCount}>{visibleProducts.length} of {products.length}</Text>
                     <AddButton
                       label="Add"
                       onPress={() => router.push("/adminadd?type=product")}
                     />
                   </View>
                 </View>
-                {products.length === 0 ? (
-                  <EmptyState icon="fast-food-outline" text="No products yet" />
+                <View style={styles.card}>
+                  <Text style={styles.sectionTitle}>Product Discounts</Text>
+                  <Text style={styles.discountHint}>{activeDiscounts} products on sale</Text>
+                  <View style={styles.discountControls}>
+                    {(["all", "selected"] as const).map((scope) => (
+                      <TouchableOpacity
+                        key={scope}
+                        style={[styles.filterChip, discountScope === scope && styles.filterChipActive]}
+                        accessibilityState={{ selected: discountScope === scope }}
+                        disabled={savingDiscount}
+                        onPress={() => setDiscountScope(scope)}
+                      >
+                        <Text style={styles.tabLabel}>{scope === "all" ? "All products" : "Selected products"}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                  {discountScope === "selected" && (
+                    <Text style={styles.discountHint}>{selectedProducts.length} selected. Choose products below.</Text>
+                  )}
+                  <View style={styles.discountControls}>
+                    <View style={[styles.searchField, styles.percentField]}>
+                      <TextInput
+                        value={discountInput}
+                        onChangeText={setDiscountInput}
+                        editable={!savingDiscount}
+                        keyboardType="number-pad"
+                        maxLength={3}
+                        accessibilityLabel="Discount percentage"
+                        placeholder="0–100"
+                        placeholderTextColor="#666666"
+                        style={styles.searchInput}
+                      />
+                      <Text style={styles.tabLabel}>%</Text>
+                    </View>
+                    <TouchableOpacity
+                      accessibilityRole="button"
+                      disabled={savingDiscount || (discountScope === "selected" && selectedProducts.length === 0)}
+                      onPress={applyDiscount}
+                      style={[styles.addBtn, styles.discountApply, (savingDiscount || (discountScope === "selected" && !selectedProducts.length)) && styles.disabledButton]}
+                    >
+                      <Text style={styles.addBtnText}>{savingDiscount ? "Applying…" : "Apply discount"}</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={styles.discountHint}>Enter 0% to remove discounts.</Text>
+                  {!!discountStatus && (
+                    <View style={styles.discountSaved}>
+                      <Ionicons name="checkmark-circle" size={20} color="#111111" />
+                      <Text style={styles.discountSavedText} accessibilityLiveRegion="polite">{discountStatus}</Text>
+                    </View>
+                  )}
+                </View>
+                <View style={styles.searchField}>
+                  <Ionicons name="search-outline" size={20} color="#727272" />
+                  <TextInput
+                    accessibilityLabel="Search products"
+                    style={styles.searchInput}
+                    placeholder="Search products"
+                    placeholderTextColor="#727272"
+                    value={productSearch}
+                    onChangeText={setProductSearch}
+                  />
+                  {productSearch !== "" && (
+                    <TouchableOpacity accessibilityLabel="Clear search" onPress={() => setProductSearch("")}>
+                      <Ionicons name="close-circle-outline" size={20} color="#727272" />
+                    </TouchableOpacity>
+                  )}
+                </View>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryFilters}>
+                  <TouchableOpacity
+                    accessibilityState={{ selected: discountedOnly }}
+                    style={[styles.filterChip, discountedOnly && styles.filterChipActive]}
+                    onPress={() => setDiscountedOnly(!discountedOnly)}
+                  >
+                    <Text style={styles.tabLabel}>On sale</Text>
+                  </TouchableOpacity>
+                  {[{ _id: "", name: "All categories" }, ...categories].map((category) => {
+                    const selected = productCategory === category._id;
+                    return (
+                      <TouchableOpacity
+                        key={category._id}
+                        accessibilityState={{ selected }}
+                        style={[styles.filterChip, selected && styles.filterChipActive]}
+                        onPress={() => setProductCategory(category._id)}
+                      >
+                        <Text style={[styles.tabLabel, selected && styles.filterTextActive]}>{category.name}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+                {visibleProducts.length === 0 ? (
+                  <EmptyState icon="fast-food-outline" text={products.length ? "No matching products" : "No products yet"} />
                 ) : (
                   <View style={styles.metricsGrid}>
-                    {products.map((p) => (
+                    {visibleProducts.map((p) => (
                       <View key={p._id} style={[styles.productCard, { width: cardWidth }]}>
                         <Image source={{ uri: resolveImage(p.images?.[0], DEFAULT_FOOD_IMG) }} style={styles.productImg} />
                         <TouchableOpacity
                           style={styles.editBtn}
+                          accessibilityLabel={`Edit ${p.name}`}
                           onPress={() =>
                             router.push(`/adminadd?type=product&id=${p._id}`)
                           }
                         >
-                          <Ionicons name="create-outline" size={15} color="#111827" />
+                          <Ionicons name="create-outline" size={15} color="#181818" />
                         </TouchableOpacity>
                         <TouchableOpacity
                           style={styles.deleteBtn}
+                          accessibilityLabel={`Delete ${p.name}`}
                           onPress={() => deleteItem(API_PATHS.products.delete(p._id), p.name, onRefresh)}
                         >
-                          <Ionicons name="trash-outline" size={15} color="#dc2626" />
+                          <Ionicons name="trash-outline" size={15} color="#4d4d4d" />
                         </TouchableOpacity>
                         {Number(p.stock) === 0 && (
                           <View style={styles.outOfStock}>
@@ -448,12 +630,33 @@ export default function AdminDashboard() {
                           </View>
                         )}
                         <View style={styles.productBody}>
-                          <Text style={styles.productName} numberOfLines={1}>{p.name}</Text>
+                          <Text style={styles.productName} numberOfLines={2}>{p.name}</Text>
                           <Text style={styles.productCategory}>{p.category?.name || "General"}</Text>
                           <View style={styles.productBottom}>
-                            <Text style={styles.productPrice}>Rs. {fmtNum(p.price)}</Text>
+                            <Text style={styles.productPrice}>Rs. {p.salePrice ?? p.price}</Text>
                             <Text style={styles.stockText}>Stock: {fmtNum(p.stock)}</Text>
                           </View>
+                          {!!p.discountPercent && (
+                            <View style={styles.productSavings}>
+                              <Text style={styles.originalProductPrice}>Rs. {p.price}</Text>
+                              <Text style={styles.productDiscountBadge}>{p.discountPercent}% OFF</Text>
+                            </View>
+                          )}
+                          {discountScope === "selected" && (
+                            <TouchableOpacity
+                              style={styles.discountSelect}
+                              accessibilityRole="checkbox"
+                              accessibilityLabel={`Select ${p.name} for discount`}
+                              accessibilityState={{ checked: selectedProducts.includes(p._id) }}
+                              disabled={savingDiscount}
+                              onPress={() => setSelectedProducts((current) =>
+                                current.includes(p._id) ? current.filter((id) => id !== p._id) : [...current, p._id]
+                              )}
+                            >
+                              <Ionicons size={19} color="#111111" name={selectedProducts.includes(p._id) ? "checkbox" : "square-outline"} />
+                              <Text style={styles.tabLabel}>{selectedProducts.includes(p._id) ? "Selected" : "Select"}</Text>
+                            </TouchableOpacity>
+                          )}
                         </View>
                       </View>
                     ))}
@@ -492,20 +695,30 @@ export default function AdminDashboard() {
                               router.push(`/adminadd?type=category&id=${c._id}`)
                             }
                           >
-                            <Ionicons name="create-outline" size={15} color="#111827" />
+                            <Ionicons name="create-outline" size={15} color="#181818" />
                           </TouchableOpacity>
                           <TouchableOpacity
                             style={styles.deleteBtn}
                             onPress={() => deleteItem(API_PATHS.categories.delete(c._id), c.name, onRefresh)}
                           >
-                            <Ionicons name="trash-outline" size={15} color="#dc2626" />
+                            <Ionicons name="trash-outline" size={15} color="#4d4d4d" />
                           </TouchableOpacity>
                           <View style={styles.productBody}>
                             <Text style={styles.productName} numberOfLines={1}>{c.name}</Text>
                             <Text style={styles.productCategory} numberOfLines={2}>{c.description || "No description"}</Text>
-                            <View style={styles.productBottom}>
-                              <Text style={styles.stockText}>{count} products</Text>
-                            </View>
+                            <TouchableOpacity
+                              style={styles.categoryLink}
+                              accessibilityLabel={`View products in ${c.name}`}
+                              onPress={() => {
+                                setProductSearch("");
+                                setDiscountedOnly(false);
+                                setProductCategory(String(c._id));
+                                openTab("products");
+                              }}
+                            >
+                              <Text style={styles.filterTextActive}>{count} products</Text>
+                              <Ionicons name="chevron-forward" size={14} color="#222222" />
+                            </TouchableOpacity>
                           </View>
                         </View>
                       );
@@ -540,19 +753,19 @@ export default function AdminDashboard() {
                           router.push(`/adminadd?type=banner&id=${b._id}`)
                         }
                       >
-                        <Ionicons name="create-outline" size={16} color="#111827" />
+                        <Ionicons name="create-outline" size={16} color="#181818" />
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.deleteBtn}
                         onPress={() => deleteItem(API_PATHS.banners.delete(b._id), b.title, onRefresh)}
                       >
-                        <Ionicons name="trash-outline" size={16} color="#dc2626" />
+                        <Ionicons name="trash-outline" size={16} color="#4d4d4d" />
                       </TouchableOpacity>
                       <View style={styles.bannerBody}>
                         <Text style={styles.bannerTitle} numberOfLines={2}>{b.title}</Text>
                         {b.link ? (
                           <View style={styles.bannerLink}>
-                            <Ionicons name="link-outline" size={13} color="#6b7280" />
+                            <Ionicons name="link-outline" size={13} color="#727272" />
                             <Text style={styles.bannerLinkText} numberOfLines={1}>{b.link}</Text>
                           </View>
                         ) : null}
@@ -567,14 +780,43 @@ export default function AdminDashboard() {
             {activeTab === "orders" && (
               <View>
                 <View style={styles.sectionHeaderRow}>
-                  <Text style={styles.sectionTitle}>All Orders</Text>
-                  <Text style={styles.sectionCount}>{orders.length}</Text>
+                  <Text style={styles.sectionTitle}>Orders</Text>
+                  <Text style={styles.sectionCount}>{visibleOrders.length} of {orders.length}</Text>
                 </View>
-                {orders.length === 0 ? (
-                  <EmptyState icon="receipt-outline" text="No orders yet" />
+                <View style={styles.searchField}>
+                  <Ionicons name="search-outline" size={19} color="#595959" />
+                  <TextInput
+                    accessibilityLabel="Search orders"
+                    placeholder="Search order ID or customer"
+                    placeholderTextColor="#666666"
+                    style={styles.searchInput}
+                    value={orderSearch}
+                    onChangeText={setOrderSearch}
+                  />
+                </View>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryFilters}>
+                  {["", ...ORDER_STATUSES].map((status) => (
+                    <TouchableOpacity
+                      key={status}
+                      accessibilityState={{ selected: orderFilter === status }}
+                      style={[styles.filterChip, orderFilter === status && styles.filterChipActive]}
+                      onPress={() => setOrderFilter(status)}
+                    >
+                      <Text style={styles.tabLabel}>{status ? orderStatusLabel(status) : "All orders"}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+                {visibleOrders.length === 0 ? (
+                  <EmptyState icon="receipt-outline" text={orders.length ? "No matching orders" : "No orders yet"} />
                 ) : (
-                  orders.map((o, idx) => (
-                    <View key={o._id || o.orderId || `ord-${idx}`} style={styles.orderCard}>
+                  visibleOrders.map((o, idx) => {
+                    const key = o._id || o.orderId || `ord-${idx}`;
+                    const isOpen = expandedOrder === key;
+                    const address = [o.street, o.society, o.area, o.city, o.state, o.zipCode, o.country]
+                      .filter(Boolean).join(", ");
+                    const busy = updatingOrder === o._id && Boolean(o._id);
+                    return (
+                    <View key={key} style={styles.orderCard}>
                       <View style={styles.orderTop}>
                         <View style={styles.initialsAvatar}>
                           <Text style={styles.initialsText}>{initials(o.shipping?.name || o.name || o.userName || o.user?.name)}</Text>
@@ -584,22 +826,36 @@ export default function AdminDashboard() {
                           <Text style={styles.orderMeta}>
                             #{o.orderId || (o._id ? String(o._id).slice(-6) : "N/A")} · {new Date(o.createdAt || o.date || Date.now()).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
                           </Text>
-                          {(o.userEmail || o.phone) ? (
+                          {isOpen && (o.userEmail || o.phone) ? (
                             <Text style={styles.orderMeta} numberOfLines={1}>
                               {[o.phone, o.userEmail].filter(Boolean).join(" · ")}
                             </Text>
                           ) : null}
-                          {o.street ? (
-                            <Text style={styles.orderMeta} numberOfLines={1}>
-                              📍 {[o.street, o.city].filter(Boolean).join(", ")}
+                          {isOpen && address ? (
+                            <Text style={styles.orderMeta}>
+                              {address}
+                            </Text>
+                          ) : null}
+                          {isOpen && o.location ? (
+                            <Text
+                              accessibilityRole="link"
+                              style={[styles.orderMeta, { textDecorationLine: "underline" }]}
+                              onPress={() => {
+                                const { latitude, longitude } = o.location;
+                                const query = encodeURIComponent(`${latitude},${longitude}`);
+                                void Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${query}`)
+                                  .catch(() => showAlert("Map Unavailable", "Unable to open the delivery pin."));
+                              }}
+                            >
+                              Open delivery pin
                             </Text>
                           ) : null}
                         </View>
                         <Text style={[styles.statusBadge, { color: statusColor(o.status), backgroundColor: statusColor(o.status) + "1a" }]}>
-                          {o.status || "Placed"}
+                          {orderStatusLabel(o.status)}
                         </Text>
                       </View>
-                      {o.items && o.items.length > 0 ? (
+                      {isOpen && o.items?.length > 0 ? (
                         <View style={styles.orderItemsBox}>
                           {o.items.map((it: any, iIdx: number) => (
                             <Text key={iIdx} style={styles.orderItemLine} numberOfLines={1}>
@@ -610,16 +866,23 @@ export default function AdminDashboard() {
                       ) : null}
                       <View style={styles.orderBottom}>
                         <Text style={styles.orderItems}>
-                          {o.items?.length || 0} item(s) · {o.payment || "COD"}
+                          {o.items?.reduce((sum: number, item: { quantity?: number }) => sum + (item.quantity ?? 1), 0) || 0} items · {o.payment || "COD"}
                         </Text>
                         <Text style={styles.orderTotal}>Rs. {fmtNum(o.grandTotal)}</Text>
                       </View>
-                      {o._id ? (
-                        <ScrollView
-                          horizontal
-                          showsHorizontalScrollIndicator={false}
-                          contentContainerStyle={styles.statusActionsRow}
-                        >
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: isOpen }}
+                        onPress={() => setExpandedOrder(isOpen ? null : key)}
+                        style={styles.orderDetailsButton}
+                      >
+                        <Text style={styles.orderDetailsLabel}>{isOpen ? "Hide details" : "View details & update status"}</Text>
+                        <Ionicons name={isOpen ? "chevron-up-outline" : "chevron-down-outline"} size={17} color="#111111" />
+                      </TouchableOpacity>
+                      {isOpen && o._id ? (
+                        <View style={styles.statusPanel}>
+                          <Text style={styles.orderDetailsLabel}>{busy ? "Updating order…" : "Update status"}</Text>
+                          <View style={styles.statusActionsRow}>
                           {ORDER_STATUSES.map((st) => {
                             const isCurrent = (o.status || "Placed") === st;
                             return (
@@ -632,8 +895,17 @@ export default function AdminDashboard() {
                                     borderColor: statusColor(st),
                                   },
                                 ]}
+                                disabled={isCurrent || updatingOrder !== null}
+                                accessibilityState={{ selected: isCurrent, disabled: isCurrent || updatingOrder !== null }}
                                 onPress={() => {
-                                  if (!isCurrent) handleOrderStatusChange(o, st);
+                                  if (st === "Cancelled") {
+                                    showConfirm("Cancel Order", "Cancel this order and notify the customer?", [
+                                      { text: "Keep order", style: "cancel" },
+                                      { text: "Cancel order", style: "destructive", onPress: () => handleOrderStatusChange(o, st) },
+                                    ]);
+                                  } else {
+                                    void handleOrderStatusChange(o, st);
+                                  }
                                 }}
                               >
                                 <Text
@@ -642,15 +914,19 @@ export default function AdminDashboard() {
                                     isCurrent && { color: "#ffffff" },
                                   ]}
                                 >
-                                  {st}
+                                  {orderStatusLabel(st)}
                                 </Text>
                               </TouchableOpacity>
                             );
                           })}
-                        </ScrollView>
+                          </View>
+                        </View>
+                      ) : isOpen ? (
+                        <Text style={styles.orderMeta}>This local order has not synced yet.</Text>
                       ) : null}
                     </View>
-                  ))
+                    );
+                  })
                 )}
               </View>
             )}
@@ -664,7 +940,7 @@ export default function AdminDashboard() {
 function EmptyState({ icon, text }: { icon: string; text: string }) {
   return (
     <View style={styles.emptyWrap}>
-      <Ionicons name={icon as any} size={40} color="#d1d5db" />
+      <Ionicons name={icon as any} size={40} color="#d5d5d5" />
       <Text style={styles.emptyText}>{text}</Text>
     </View>
   );
@@ -682,7 +958,7 @@ function AddButton({ label, onPress }: { label: string; onPress: () => void }) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#f3f4f6",
+    backgroundColor: "#f5f5f5",
   },
 
   // Header
@@ -690,36 +966,42 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#ffffff",
+    backgroundColor: "#000000",
     paddingHorizontal: 16,
     paddingTop: 14,
     paddingBottom: 12,
     borderBottomWidth: 1,
-    borderBottomColor: "#eef0f2",
+    borderBottomColor: "#303030",
   },
   headerLeft: {
     flexDirection: "row",
     alignItems: "center",
+    flex: 1,
+    marginRight: 8,
+  },
+  headerIdentity: {
+    marginLeft: 10,
+    flex: 1,
   },
   adminBackBtn: {
     width: 38,
     height: 38,
-    borderRadius: 19,
-    backgroundColor: "#ffffff",
+    borderRadius: 12,
+    backgroundColor: "#222222",
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: "#e5e7eb",
+    borderColor: "#424242",
   },
   headerTitle: {
-    fontSize: 24,
+    fontSize: 19,
     fontWeight: "900",
-    color: "#111827",
+    color: "#ffffff",
     letterSpacing: -0.5,
   },
   headerSubtitle: {
     fontSize: 13,
-    color: "#6b7280",
+    color: "#c1c1c1",
     marginTop: 2,
     fontWeight: "600",
   },
@@ -727,24 +1009,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
-  avatarWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    overflow: "hidden",
-    borderWidth: 2,
-    borderColor: "#ff6600",
-    marginRight: 10,
-  },
-  avatar: {
-    width: "100%",
-    height: "100%",
-  },
   logoutBtn: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -752,9 +1021,9 @@ const styles = StyleSheet.create({
   // Tabs
   tabBar: {
     backgroundColor: "#ffffff",
-    paddingBottom: 12,
+    paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: "#eef0f2",
+    borderBottomColor: "#f0f0f0",
   },
   tabBarContent: {
     paddingHorizontal: 16,
@@ -763,19 +1032,19 @@ const styles = StyleSheet.create({
   tabPill: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#f3f4f6",
-    borderRadius: 20,
-    paddingVertical: 8,
+    backgroundColor: "#f4f4f4",
+    borderRadius: 12,
+    paddingVertical: 10,
     paddingHorizontal: 14,
     gap: 6,
   },
   tabPillActive: {
-    backgroundColor: "#ff6600",
+    backgroundColor: "#000000",
   },
   tabLabel: {
     fontSize: 13,
     fontWeight: "700",
-    color: "#6b7280",
+    color: "#727272",
   },
   tabLabelActive: {
     color: "#ffffff",
@@ -798,8 +1067,27 @@ const styles = StyleSheet.create({
   },
   loaderText: {
     marginTop: 12,
-    color: "#6b7280",
+    color: "#727272",
     fontWeight: "600",
+  },
+  loadNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 12,
+    backgroundColor: "#f3f3f3",
+    padding: 12,
+    marginBottom: 12,
+  },
+  loadNoticeText: {
+    flex: 1,
+    color: "#3c3c3c",
+    fontSize: 13,
+  },
+  loadNoticeAction: {
+    paddingVertical: 4,
+    color: "#474747",
+    fontWeight: "800",
   },
 
   // Section headers
@@ -813,13 +1101,13 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 18,
     fontWeight: "800",
-    color: "#111827",
+    color: "#181818",
   },
   sectionCount: {
     fontSize: 12,
     fontWeight: "700",
-    color: "#ff6600",
-    backgroundColor: "#fff1e6",
+    color: "#111111",
+    backgroundColor: "#f3f3f3",
     paddingVertical: 4,
     paddingHorizontal: 10,
     borderRadius: 12,
@@ -833,7 +1121,7 @@ const styles = StyleSheet.create({
   addBtn: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
     borderRadius: 18,
     paddingVertical: 6,
     paddingHorizontal: 12,
@@ -854,15 +1142,17 @@ const styles = StyleSheet.create({
   metricsGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    justifyContent: "space-between",
+    columnGap: GAP,
   },
   metricCard: {
-    width: "48%",
+    minWidth: 0,
     backgroundColor: "#ffffff",
     borderRadius: 16,
-    padding: 14,
+    padding: 12,
     marginBottom: GAP,
-    shadowColor: "#000",
+    borderWidth: 1,
+    borderColor: "#e7e7e7",
+    shadowColor: "#000000",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.06,
     shadowRadius: 8,
@@ -874,17 +1164,23 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: "#f3f3f3",
+  },
+  metricTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     marginBottom: 12,
   },
   metricValue: {
     fontSize: 24,
     fontWeight: "900",
-    color: "#111827",
+    color: "#181818",
     letterSpacing: -0.5,
   },
   metricLabel: {
     fontSize: 13,
-    color: "#6b7280",
+    color: "#727272",
     marginTop: 3,
     fontWeight: "600",
   },
@@ -902,123 +1198,159 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
 
-  // Financial breakdown
-  financeTopRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
+  revenueCard: {
+    backgroundColor: "#111111",
+    borderRadius: 20,
+    padding: 20,
+    marginBottom: GAP,
   },
-  financeBlock: {},
-  financeBlockRight: {
-    alignItems: "flex-end",
-  },
-  financeLabel: {
-    fontSize: 13,
-    color: "#6b7280",
-    fontWeight: "600",
-  },
-  financeValue: {
-    fontSize: 26,
-    fontWeight: "900",
-    color: "#111827",
-    marginTop: 2,
-  },
-  financePill: {
+  revenueHeading: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#f3f4f6",
+    gap: 8,
+  },
+  revenueLabel: {
+    fontSize: 13,
+    color: "#d1d1d1",
+    fontWeight: "600",
+  },
+  revenueValue: {
+    fontSize: 32,
+    fontWeight: "900",
+    color: "#ffffff",
+    marginTop: 7,
+  },
+  revenueStats: {
+    flexDirection: "row",
+    borderTopWidth: 1,
+    borderTopColor: "#505050",
+    paddingTop: 12,
+    marginTop: 15,
+    gap: 12,
+  },
+  revenueStat: {
+    flex: 1,
+    gap: 3,
+  },
+  revenueStatValue: {
+    fontSize: 17,
+    fontWeight: "800",
+    color: "#ffffff",
+  },
+  searchField: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    backgroundColor: "#ffffff",
+    borderWidth: 1,
+    borderColor: "#e7e7e7",
     borderRadius: 12,
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-    marginTop: 6,
-    gap: 5,
+    paddingHorizontal: 12,
   },
-  financePillText: {
+  searchInput: {
+    flex: 1,
+    minHeight: 44,
+    color: "#000000",
+  },
+  categoryFilters: {
+    gap: 8,
+    paddingVertical: 12,
+  },
+  filterChip: {
+    backgroundColor: "#ffffff",
+    borderWidth: 1,
+    borderColor: "#e7e7e7",
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  filterChipActive: {
+    backgroundColor: "#f3f3f3",
+    borderColor: "#777777",
+  },
+  filterTextActive: {
+    color: "#222222",
+  },
+  discountControls: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 12,
+  },
+  discountHint: {
+    color: "#595959",
     fontSize: 12,
+    marginTop: 5,
+  },
+  discountSaved: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 12,
+    backgroundColor: "#f3f3f3",
+    padding: 10,
+    borderRadius: 9,
+  },
+  discountSavedText: {
+    flex: 1,
+    color: "#111111",
     fontWeight: "700",
-    color: "#374151",
+    fontSize: 13,
   },
-  revBarTrack: {
-    height: 12,
-    backgroundColor: "#f3f4f6",
-    borderRadius: 6,
-    marginTop: 18,
+  productSavings: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 5,
+  },
+  originalProductPrice: {
+    fontSize: 12,
+    color: "#595959",
+    textDecorationLine: "line-through",
+  },
+  productDiscountBadge: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#ffffff",
+    backgroundColor: "#111111",
+    borderRadius: 5,
     overflow: "hidden",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
   },
-  revBarFill: {
-    height: "100%",
-    borderRadius: 6,
-    backgroundColor: "#ff6600",
+  percentField: {
+    width: 114,
   },
-  revBarLabels: {
+  discountApply: {
+    minHeight: 44,
+    justifyContent: "center",
+  },
+  disabledButton: {
+    opacity: 0.45,
+  },
+  discountSelect: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: 36,
+    marginTop: 6,
+  },
+  categoryLink: {
     flexDirection: "row",
     justifyContent: "space-between",
-    marginTop: 6,
-  },
-  revBarLabel: {
-    fontSize: 11,
-    color: "#9ca3af",
-    fontWeight: "600",
+    alignItems: "center",
+    paddingTop: 10,
+    minHeight: 34,
   },
 
   // List rows
-  listRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#f3f4f6",
-  },
-  listImg: {
-    width: 44,
-    height: 44,
-    borderRadius: 10,
-    backgroundColor: "#f3f4f6",
-  },
-  listInfo: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  listTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  listSubtitle: {
-    fontSize: 12,
-    color: "#6b7280",
-    marginTop: 2,
-  },
-  listRight: {
-    alignItems: "flex-end",
-  },
-  listValue: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#111827",
-  },
-  growthBadge: {
-    fontSize: 11,
-    fontWeight: "700",
-    marginTop: 4,
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-    overflow: "hidden",
-  },
-  growthPos: {
-    color: "#16a34a",
-    backgroundColor: "#e8f9ef",
-  },
-  growthNeg: {
-    color: "#dc2626",
-    backgroundColor: "#fdeaea",
-  },
   initialsAvatar: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1053,7 +1385,7 @@ const styles = StyleSheet.create({
   productImg: {
     width: "100%",
     aspectRatio: 1,
-    backgroundColor: "#f3f4f6",
+    backgroundColor: "#f4f4f4",
   },
   productBody: {
     padding: 12,
@@ -1061,11 +1393,11 @@ const styles = StyleSheet.create({
   productName: {
     fontSize: 15,
     fontWeight: "800",
-    color: "#111827",
+    color: "#181818",
   },
   productCategory: {
     fontSize: 12,
-    color: "#6b7280",
+    color: "#727272",
     marginTop: 3,
   },
   productBottom: {
@@ -1077,12 +1409,12 @@ const styles = StyleSheet.create({
   productPrice: {
     fontSize: 16,
     fontWeight: "900",
-    color: "#ff6600",
+    color: "#111111",
   },
   stockText: {
     fontSize: 12,
     fontWeight: "600",
-    color: "#6b7280",
+    color: "#727272",
   },
   outOfStock: {
     position: "absolute",
@@ -1146,7 +1478,7 @@ const styles = StyleSheet.create({
   bannerImg: {
     width: "100%",
     aspectRatio: 16 / 9,
-    backgroundColor: "#f3f4f6",
+    backgroundColor: "#f4f4f4",
   },
   bannerBody: {
     padding: 12,
@@ -1154,7 +1486,7 @@ const styles = StyleSheet.create({
   bannerTitle: {
     fontSize: 16,
     fontWeight: "800",
-    color: "#111827",
+    color: "#181818",
   },
   bannerLink: {
     flexDirection: "row",
@@ -1164,7 +1496,7 @@ const styles = StyleSheet.create({
   },
   bannerLinkText: {
     fontSize: 12,
-    color: "#6b7280",
+    color: "#727272",
     flex: 1,
   },
 
@@ -1174,6 +1506,8 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 14,
     marginBottom: GAP,
+    borderWidth: 1,
+    borderColor: "#e5e5e5",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.06,
@@ -1191,11 +1525,11 @@ const styles = StyleSheet.create({
   orderName: {
     fontSize: 15,
     fontWeight: "800",
-    color: "#111827",
+    color: "#181818",
   },
   orderMeta: {
     fontSize: 12,
-    color: "#6b7280",
+    color: "#727272",
     marginTop: 2,
   },
   orderBottom: {
@@ -1205,50 +1539,65 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: "#f3f4f6",
+    borderTopColor: "#f4f4f4",
   },
   orderItems: {
     fontSize: 13,
-    color: "#6b7280",
+    color: "#727272",
     fontWeight: "600",
   },
   orderTotal: {
     fontSize: 16,
     fontWeight: "900",
-    color: "#ff6600",
+    color: "#111111",
   },
   orderItemsBox: {
     marginTop: 10,
     padding: 10,
-    backgroundColor: "#f9fafb",
+    backgroundColor: "#fafafa",
     borderRadius: 10,
     gap: 3,
   },
   orderItemLine: {
     fontSize: 12,
-    color: "#374151",
+    color: "#404040",
     fontWeight: "600",
   },
   statusActionsRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 6,
+    marginTop: 8,
+  },
+  orderDetailsButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 42,
     marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#f3f4f6",
+  },
+  orderDetailsLabel: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#111111",
+  },
+  statusPanel: {
+    backgroundColor: "#f4f4f4",
+    borderRadius: 10,
+    padding: 10,
   },
   statusActionPill: {
-    paddingVertical: 5,
+    paddingVertical: 9,
     paddingHorizontal: 10,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "#e5e7eb",
-    backgroundColor: "#f9fafb",
+    borderColor: "#e7e7e7",
+    backgroundColor: "#fafafa",
   },
   statusActionText: {
     fontSize: 11,
     fontWeight: "700",
-    color: "#4b5563",
+    color: "#545454",
   },
 
   // Empty state
@@ -1258,7 +1607,7 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     marginTop: 10,
-    color: "#9ca3af",
+    color: "#a2a2a2",
     fontWeight: "600",
   },
 });

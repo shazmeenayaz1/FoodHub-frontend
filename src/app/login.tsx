@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import {
-  View,
   Text,
   TextInput,
   TouchableOpacity,
@@ -11,13 +10,13 @@ import {
   Platform,
   ScrollView,
 } from "react-native";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useLocalSearchParams, type Href } from "expo-router";
 import { apiPost } from "@/config/api";
 import BackBar from "@/components/backbar";
 import { useAppDispatch } from "@/store/hooks";
 import { setAuth, AuthUser } from "@/store/slices/authSlice";
 import { saveSession } from "@/config/session";
-import { showAlert, showConfirm } from "@/config/dialog";
+import { showAlert } from "@/config/dialog";
 
 export default function Login() {
   const dispatch = useAppDispatch();
@@ -25,58 +24,45 @@ export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [useEmailCode, setUseEmailCode] = useState(false);
 
   const handleLogin = async () => {
-    if (!email.trim() || !password) {
-      showAlert("Missing Fields", "Please enter your email and password.");
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || (!useEmailCode && !password)) {
+      showAlert("Missing Fields", useEmailCode ? "Please enter your email." : "Please enter your email and password.");
       return;
     }
     setLoading(true);
     try {
+      if (useEmailCode) {
+        await apiPost("/auth/login-code", { email: normalizedEmail });
+        router.push({ pathname: "/verify", params: { email: normalizedEmail, mode: "login", redirect } });
+        return;
+      }
       const res = await apiPost<AuthUser>("/auth/login", {
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password,
       });
 
       if (res.token && res.data) {
-        // Store the FULL user object returned by the server
         const user: AuthUser = res.data;
-        dispatch(setAuth({ user, token: res.token }));
         await saveSession({ token: res.token, user });
+        dispatch(setAuth({ user, token: res.token }));
 
-        // Redirect based on user role
         if (user.role === "admin") {
           router.replace("/admin");
         } else {
-          router.replace((redirect as any) || "/");
+          router.replace((redirect as Href) || "/");
         }
       } else {
         showAlert("Login Failed", "Invalid response from server.");
       }
     } catch (error: any) {
-      const msg = error.message || "Login failed";
-      if (msg.toLowerCase().includes("verify your email")) {
-        showConfirm(
-          "Email Not Verified",
-          "Please verify your email first.",
-          [
-            { text: "OK", style: "cancel" },
-            {
-              text: "Verify Now",
-              onPress: () =>
-                router.push({
-                  pathname: "/verify",
-                  params: {
-                    email: email.trim().toLowerCase(),
-                    autoResend: "1",
-                  },
-                }),
-            },
-          ]
-        );
-      } else {
-        showAlert("Login Failed", msg);
+      if (!useEmailCode && error.message === "Please verify your email first") {
+        router.push({ pathname: "/verify", params: { email: normalizedEmail, autoResend: "1", redirect } });
+        return;
       }
+      showAlert("Login Failed", error.message || "Login failed");
     } finally {
       setLoading(false);
     }
@@ -94,12 +80,14 @@ export default function Login() {
         showsVerticalScrollIndicator={false}
       >
         <Image
-          source={require("../../assets/images/slogoo.png")}
+          source={require("../../assets/images/foodicon.png")}
           style={styles.logo}
         />
 
         <Text style={styles.heading}>Welcome Back</Text>
-        <Text style={styles.subHeading}>Login to continue</Text>
+        <Text style={styles.subHeading}>
+          {useEmailCode ? "Enter your email to receive a login code" : "Log in with your email and password"}
+        </Text>
 
         <TextInput
           placeholder="Email"
@@ -110,18 +98,18 @@ export default function Login() {
           onChangeText={setEmail}
         />
 
-        <TextInput
+        {!useEmailCode && <TextInput
           placeholder="Password"
           style={styles.input}
           secureTextEntry
+          autoComplete="current-password"
           value={password}
           onChangeText={setPassword}
-        />
+        />}
 
-        {/* Forgot Password */}
-        <TouchableOpacity onPress={() => router.push("/forgot")}>
-          <Text style={styles.forgot}>Forgot Password?</Text>
-        </TouchableOpacity>
+        {!useEmailCode && <TouchableOpacity onPress={() => router.push("/forgot")}>
+          <Text style={styles.forgot}>Set or Reset Password</Text>
+        </TouchableOpacity>}
 
         {/* Login Button */}
         <TouchableOpacity
@@ -132,16 +120,23 @@ export default function Login() {
           {loading ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={styles.buttonText}>Login</Text>
+            <Text style={styles.buttonText}>{useEmailCode ? "Send Code" : "Login"}</Text>
           )}
         </TouchableOpacity>
 
-        {/* Register */}
-        <TouchableOpacity onPress={() => router.push("/register")}>
+        <TouchableOpacity
+          disabled={loading}
+          onPress={() => {
+            setUseEmailCode(!useEmailCode);
+            setPassword("");
+          }}
+        >
           <Text style={styles.register}>
-            Don't have an account?{" "}
-            <Text style={styles.registerLink}>Register</Text>
+            <Text style={styles.registerLink}>{useEmailCode ? "Use Password" : "Use Email Code"}</Text>
           </Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => router.push("/register")}>
+          <Text style={styles.register}>Create an account</Text>
         </TouchableOpacity>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -179,23 +174,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     color: "gray",
     marginBottom: 20,
-  },
-
-  adminQuickBtn: {
-    backgroundColor: "#f0f2f5",
-    paddingVertical: 10,
-    paddingHorizontal: 15,
-    borderRadius: 8,
-    alignSelf: "center",
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: "#e0e0e0",
-  },
-
-  adminQuickBtnText: {
-    color: "#111",
-    fontSize: 13,
-    fontWeight: "700",
   },
 
   input: {

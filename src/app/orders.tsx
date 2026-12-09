@@ -11,7 +11,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
 import BackBar from "@/components/backbar";
-import { getOrders, Order } from "@/config/orders";
+import { getOrders, Order, orderStatusLabel } from "@/config/orders";
 import { useAppSelector } from "@/store/hooks";
 import { useThemeColors } from "@/config/theme";
 
@@ -95,7 +95,7 @@ export default function Orders() {
               { backgroundColor: statusColor(item.status) },
             ]}
           >
-            <Text style={styles.statusText}>{item.status}</Text>
+            <Text style={styles.statusText} accessibilityLiveRegion="polite">{orderStatusLabel(item.status)}</Text>
           </View>
         </View>
 
@@ -167,7 +167,7 @@ export default function Orders() {
                           ]}
                           numberOfLines={2}
                         >
-                          {s}
+                          {orderStatusLabel(s)}
                         </Text>
                       </View>
                     );

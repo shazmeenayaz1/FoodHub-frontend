@@ -19,6 +19,24 @@ import { showAlert, showConfirm } from "@/config/dialog";
 import { showToast } from "@/config/toast";
 import { getSavedAddress, setSavedAddress } from "@/config/prefs";
 import { useThemeColors } from "@/config/theme";
+import { isPreciseDeliveryLocation, isSocietyName, lookupDeliveryLocality, type DeliveryLocation } from "@/config/deliveryLocation";
+
+function withTimeout<T>(request: Promise<T>, milliseconds: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Location request timed out")), milliseconds);
+    void request.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+function getBrowserLocation(): Promise<GeolocationCoordinates> {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => resolve(coords),
+      reject,
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
+    );
+  });
+}
 
 export default function ShippingAddress() {
   const user = useAppSelector((state) => state.auth.user);
@@ -26,22 +44,24 @@ export default function ShippingAddress() {
   const [name, setName] = useState(user?.name ?? "");
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [street, setStreet] = useState("");
+  const [area, setArea] = useState("");
+  const [society, setSociety] = useState("");
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
-  const [zipCode, setZipCode] = useState("");
-  const [country, setCountry] = useState("");
+  const [location, setLocation] = useState<DeliveryLocation>();
   const [loadingLocation, setLoadingLocation] = useState(false);
+  const [locationHint, setLocationHint] = useState("");
 
   useEffect(() => {
     getSavedAddress().then((saved) => {
       if (saved) {
         setName(saved.name || user?.name || "");
         setPhone(saved.phone || user?.phone || "");
-        setStreet(saved.street || "");
+        setArea(saved.area || "");
+        setSociety(saved.society || "");
         setCity(saved.city || "");
         setState(saved.state || "");
-        setZipCode(saved.zipCode || "");
-        setCountry(saved.country || "");
+        setLocation(saved.location);
       } else if (user) {
         setName((prev) => prev || user.name || "");
         setPhone((prev) => prev || user.phone || "");
@@ -50,52 +70,92 @@ export default function ShippingAddress() {
   }, [user]);
 
   const getCurrentLocation = async () => {
+    setLoadingLocation(true);
+    setLocationHint("");
     try {
-      setLoadingLocation(true);
+      if (Platform.OS === "web") {
+        if (!window.isSecureContext || !navigator.geolocation) {
+          showAlert("Location Unavailable", "Open this site over HTTPS or on localhost to use your location.");
+          return;
+        }
+        const { latitude, longitude, accuracy } = await withTimeout(getBrowserLocation(), 20000);
+        const pin = { latitude, longitude };
+        setLocation(pin);
+        const locality = await lookupDeliveryLocality(pin);
+        setStreet("");
+        setCity(locality?.city || "");
+        setArea(locality?.area || "");
+        setSociety(locality?.society || "");
+        setState(locality?.state || "");
+        if (!isPreciseDeliveryLocation(accuracy)) {
+          setLocationHint("Approximate location detected — please verify your street, area, and society.");
+        }
+        showToast("Location updated");
+        return;
+      }
+
+      if (!(await Location.hasServicesEnabledAsync())) {
+        showAlert("Location Services Off", "Turn on Location in your phone settings and try again.");
+        return;
+      }
+
       const perm = await Location.requestForegroundPermissionsAsync();
       if (perm.status !== "granted") {
         showAlert(
           "Location Permission",
-          "Location access was denied. Please enter your address manually."
+          "Allow location access in your phone settings, or enter your address manually."
         );
         return;
       }
 
-      const pos = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-      });
-      const results = await Location.reverseGeocodeAsync({
+      const pos = await withTimeout(
+        Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+        15000,
+      );
+      const pin = {
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
-      });
-
-      const place = results?.[0];
-      if (place) {
-        const streetParts = [place.streetNumber, place.street, place.district]
-          .filter(Boolean)
-          .join(" ");
-        if (streetParts) setStreet(streetParts);
-        if (place.city || place.subregion)
-          setCity(place.city || place.subregion || "");
-        if (place.region) setState(place.region);
-        if (place.postalCode) setZipCode(place.postalCode);
-        if (place.country) setCountry(place.country);
-        showToast("Location detected!");
-      } else {
-        showAlert(
-          "Location Unavailable",
-          "Could not resolve street address. Please fill it in manually."
-        );
+      };
+      setLocation(pin);
+      const [places, locality] = await Promise.all([
+        withTimeout(Location.reverseGeocodeAsync(pin), 3000).catch(() => []),
+        lookupDeliveryLocality(pin),
+      ]);
+      const place = places[0];
+      const detectedCity = place?.city || locality?.city || place?.subregion;
+      const district = place?.district?.trim();
+      const detectedArea = locality?.area || (
+        district && district.toLowerCase() !== detectedCity?.toLowerCase() && !isSocietyName(district)
+          ? district
+          : ""
+      );
+      const detectedSociety = [district, place?.name].find((part) => part && isSocietyName(part))
+        || locality?.society;
+      const detectedState = place?.region || locality?.state;
+      setStreet("");
+      setCity(detectedCity || "");
+      setArea(detectedArea);
+      setSociety(detectedSociety || "");
+      setState(detectedState || "");
+      if (!isPreciseDeliveryLocation(pos.coords.accuracy)) {
+        setLocationHint("Approximate location detected — please verify your street, area, and society.");
       }
-    } catch {
+      showToast("Location updated");
+    } catch (error) {
+      if (Platform.OS === "web" && (error as GeolocationPositionError | undefined)?.code === 1) {
+        showAlert("Location Permission", "Allow location access in your browser settings and try again.");
+        return;
+      }
       showAlert(
         "Location Unavailable",
-        "Unable to fetch current GPS location on this device. Please enter your address manually."
+        "A location fix could not be obtained. Try again or enter your address manually."
       );
     } finally {
       setLoadingLocation(false);
     }
   };
+
+  // Location hint is set inline when accuracy is approximate.
 
   const handleSave = async () => {
     if (!user) {
@@ -126,11 +186,23 @@ export default function ShippingAddress() {
       return;
     }
     if (!street.trim()) {
-      showAlert("Missing Street Address", "Please enter your street address.");
+      showAlert("Missing Street Address", "Enter your house or flat number and street.");
+      return;
+    }
+    if (!area.trim()) {
+      showAlert("Missing Area", "Please enter your area.");
+      return;
+    }
+    if (!society.trim()) {
+      showAlert("Missing Society", "Please enter your society.");
       return;
     }
     if (!city.trim()) {
       showAlert("Missing City", "Please enter your city.");
+      return;
+    }
+    if (!state.trim()) {
+      showAlert("Missing State", "Please enter your state.");
       return;
     }
 
@@ -138,16 +210,18 @@ export default function ShippingAddress() {
       name: name.trim(),
       phone: phone.trim(),
       street: street.trim(),
+      area: area.trim(),
+      society: society.trim(),
       city: city.trim(),
       state: state.trim(),
-      zipCode: zipCode.trim(),
-      country: country.trim(),
     };
-    await setSavedAddress(payload);
+    await setSavedAddress({ ...payload, location });
 
     router.push({
       pathname: "/checkout",
-      params: payload,
+      params: location
+        ? { ...payload, latitude: String(location.latitude), longitude: String(location.longitude) }
+        : payload,
     });
   };
 
@@ -176,6 +250,26 @@ export default function ShippingAddress() {
           </Text>
         </TouchableOpacity>
 
+        <Text style={[styles.locationNote, { color: theme.subText }]}>
+          Using your location sends your coordinates to BigDataCloud to look up address details.
+        </Text>
+        {!!locationHint && (
+          <Text accessibilityLiveRegion="polite" style={[styles.locationNote, { color: theme.text }]}>
+            {locationHint}
+          </Text>
+        )}
+
+        {location && (
+          <View style={styles.pinRow}>
+            <Text style={[styles.pinText, { color: theme.text }]}>
+              Delivery pin attached. Add a house number or landmark if needed.
+            </Text>
+            <TouchableOpacity onPress={() => setLocation(undefined)} disabled={loadingLocation}>
+              <Text style={{ color: theme.text }}>Remove pin</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         <Text style={[styles.label, { color: theme.text }]}>Full Name *</Text>
         <TextInput
           placeholder="Enter Full Name"
@@ -194,7 +288,7 @@ export default function ShippingAddress() {
 
         <Text style={[styles.label, { color: theme.text }]}>Phone Number *</Text>
         <TextInput
-          placeholder="03XXXXXXXXX"
+          placeholder="Enter Phone Number"
           placeholderTextColor={theme.subText}
           keyboardType="phone-pad"
           style={[
@@ -209,9 +303,11 @@ export default function ShippingAddress() {
           onChangeText={setPhone}
         />
 
-        <Text style={[styles.label, { color: theme.text }]}>Street Address *</Text>
+        <Text style={[styles.label, { color: theme.text }]}>
+          House or Flat, Street *
+        </Text>
         <TextInput
-          placeholder="Street Address"
+          placeholder="Enter House or Flat Number and Street"
           placeholderTextColor={theme.subText}
           style={[
             styles.input,
@@ -225,9 +321,30 @@ export default function ShippingAddress() {
           onChangeText={setStreet}
         />
 
+        {[
+          { label: "Area *", accessibilityLabel: "Area", placeholder: "Enter Area", value: area, onChangeText: setArea },
+          { label: "Society *", accessibilityLabel: "Society", placeholder: "Enter Society", value: society, onChangeText: setSociety },
+        ].map(({ label, accessibilityLabel, placeholder, value, onChangeText }) => (
+          <View key={label}>
+            <Text style={[styles.label, { color: theme.text }]}>{label}</Text>
+            <TextInput
+              accessibilityLabel={accessibilityLabel}
+              placeholder={placeholder}
+              placeholderTextColor={theme.subText}
+              style={[styles.input, {
+                backgroundColor: theme.inputBg,
+                color: theme.inputText,
+                borderColor: theme.inputBorder,
+              }]}
+              value={value}
+              onChangeText={onChangeText}
+            />
+          </View>
+        ))}
+
         <Text style={[styles.label, { color: theme.text }]}>City *</Text>
         <TextInput
-          placeholder="City"
+          placeholder="Enter City"
           placeholderTextColor={theme.subText}
           style={[
             styles.input,
@@ -241,9 +358,9 @@ export default function ShippingAddress() {
           onChangeText={setCity}
         />
 
-        <Text style={[styles.label, { color: theme.text }]}>State</Text>
+        <Text style={[styles.label, { color: theme.text }]}>State *</Text>
         <TextInput
-          placeholder="State"
+          placeholder="Enter State"
           placeholderTextColor={theme.subText}
           style={[
             styles.input,
@@ -257,41 +374,8 @@ export default function ShippingAddress() {
           onChangeText={setState}
         />
 
-        <Text style={[styles.label, { color: theme.text }]}>Zip Code</Text>
-        <TextInput
-          placeholder="Zip Code"
-          placeholderTextColor={theme.subText}
-          keyboardType="numeric"
-          style={[
-            styles.input,
-            {
-              backgroundColor: theme.inputBg,
-              color: theme.inputText,
-              borderColor: theme.inputBorder,
-            },
-          ]}
-          value={zipCode}
-          onChangeText={setZipCode}
-        />
-
-        <Text style={[styles.label, { color: theme.text }]}>Country</Text>
-        <TextInput
-          placeholder="Country"
-          placeholderTextColor={theme.subText}
-          style={[
-            styles.input,
-            {
-              backgroundColor: theme.inputBg,
-              color: theme.inputText,
-              borderColor: theme.inputBorder,
-            },
-          ]}
-          value={country}
-          onChangeText={setCountry}
-        />
-
         <View style={styles.buttonContainer}>
-          <TouchableOpacity style={styles.saveButton} onPress={handleSave}>
+          <TouchableOpacity style={styles.saveButton} onPress={handleSave} disabled={loadingLocation}>
             <Text style={styles.saveText}>Save & Continue</Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -352,6 +436,20 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "bold",
     marginLeft: 8,
+  },
+  pinRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginHorizontal: 20,
+  },
+  pinText: {
+    flex: 1,
+  },
+  locationNote: {
+    marginHorizontal: 20,
+    marginBottom: 12,
+    fontSize: 12,
   },
 
   label: {

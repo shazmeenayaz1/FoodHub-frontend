@@ -14,14 +14,20 @@ const getDevHost = (): string | null => {
   return hostUri.split(":")[0];
 };
 
-const getBaseUrl = (): string => {
-  const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
-  if (envUrl) {
-    return envUrl.replace(/\/+$/, "");
+const isDevMode = (): boolean =>
+  typeof __DEV__ !== "undefined" ? __DEV__ : process.env.NODE_ENV !== "production";
+
+const getLocalDevUrl = (): string => {
+  const devOverride = process.env.EXPO_PUBLIC_DEV_API_URL?.trim();
+  if (devOverride) {
+    return devOverride.replace(/\/+$/, "");
+  }
+
+  if (Platform.OS === "web" && typeof window !== "undefined" && window.location?.hostname) {
+    return `http://${window.location.hostname}:${API_PORT}`;
   }
 
   const devHost = getDevHost();
-
   if (devHost) {
     return `http://${devHost}:${API_PORT}`;
   }
@@ -31,6 +37,21 @@ const getBaseUrl = (): string => {
   }
 
   return `http://localhost:${API_PORT}`;
+};
+
+const getBaseUrl = (): string => {
+  // In local development, connect to the local dev backend unless explicitly overridden
+  // via EXPO_PUBLIC_DEV_API_URL so production EXPO_PUBLIC_API_URL in .env does not hijack dev.
+  if (isDevMode()) {
+    return getLocalDevUrl();
+  }
+
+  const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
+  if (envUrl) {
+    return envUrl.replace(/\/+$/, "");
+  }
+
+  return getLocalDevUrl();
 };
 
 export const API_BASE_URL = getBaseUrl();
@@ -71,9 +92,13 @@ export const API_PATHS = {
     status: (id: string) => `/orders/${id}/status`,
   },
   admin: {
+    maintenance: "/admin/maintenance",
     stats: "/admin/stats",
     orders: "/admin/orders",
     updateStatus: (id: string) => `/admin/orders/${id}/status`,
+  },
+  chat: {
+    messages: "/chat/messages",
   },
 } as const;
 
@@ -117,10 +142,12 @@ export const apiPost = async <T = any>(
 export const apiPatch = async <T = any>(
   path: string,
   body: any,
-  token?: string
+  token?: string,
+  signal?: AbortSignal
 ): Promise<ApiResult<T>> => {
   const res = await fetch(buildApiUrl(path), {
     method: "PATCH",
+    signal,
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -143,10 +170,12 @@ export const apiPatch = async <T = any>(
 /** JSON GET helper with optional Bearer token. Throws Error(message) on failure. */
 export const apiGet = async <T = any>(
   path: string,
-  token?: string
+  token?: string,
+  signal?: AbortSignal
 ): Promise<ApiResult<T>> => {
   const res = await fetch(buildApiUrl(path), {
     method: "GET",
+    signal,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   const text = await res.text();

@@ -44,7 +44,7 @@ export default function PaymentMethod() {
       >
 
       <Text style={[styles.subHeading, { color: theme.subText }]}>
-        Choose your default payment method. You can still change it at checkout.
+        Pay when your order arrives.
       </Text>
 
       {METHODS.map((method) => {

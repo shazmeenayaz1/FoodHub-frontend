@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback } from "react";
 import {
   View,
   Text,
@@ -8,7 +8,7 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import Ionicons from "@react-native-vector-icons/ionicons";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import BackBar from "@/components/backbar";
 import { showConfirm } from "@/config/dialog";
@@ -20,6 +20,7 @@ import {
   removeFromCart,
 } from "@/store/slices/cartSlice";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
+import { fetchProducts } from "@/store/slices/productSlice";
 
 export default function Cart() {
   const dispatch = useAppDispatch();
@@ -27,6 +28,9 @@ export default function Cart() {
   const theme = useThemeColors();
   const cartItems = useAppSelector((state) => state.cart.items);
   const user = useAppSelector((state) => state.auth.user);
+  useFocusEffect(useCallback(() => {
+    void dispatch(fetchProducts());
+  }, [dispatch]));
 
   const total = cartItems.reduce(
     (sum, item) => sum + item.price * item.quantity,
@@ -94,6 +98,11 @@ export default function Cart() {
                     {item.name}
                   </Text>
                   <Text style={styles.price}>Rs. {item.price}</Text>
+                  {item.originalPrice !== undefined && item.originalPrice > item.price && (
+                    <Text style={{ color: theme.subText, textDecorationLine: "line-through" }}>
+                      Rs. {item.originalPrice}
+                    </Text>
+                  )}
 
                   <View style={styles.qtyContainer}>
                     <TouchableOpacity

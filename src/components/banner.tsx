@@ -12,40 +12,11 @@ import { LinearGradient } from "expo-linear-gradient";
 import { fetchBanners } from "@/store/slices/bannerSlice";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { Banner as BannerType } from "@/store/types";
+import { API_BASE_URL } from "@/config/api";
 import { getDirectImageUrl, getImageUrl } from "@/config/image";
 
 const BANNER_HEIGHT = 210;
 const STALE_MS = 30_000;
-
-const FASTFOOD_BANNERS = [
-  {
-    _id: "ff1",
-    title: "Taste the Feast",
-    subtitle: "Gourmet Burgers & More",
-    image:
-      "https://images.unsplash.com/photo-1550547660-d9450f859349?w=720&q=72&fm=jpg&fit=crop",
-    tag: "HOT DEAL",
-    tagColor: "#ef4444",
-  },
-  {
-    _id: "ff2",
-    title: "Oven-Fresh Pizza",
-    subtitle: "Hot & Ready in 20 Minutes",
-    image:
-      "https://images.unsplash.com/photo-1513104890138-7c749659a591?w=720&q=72&fm=jpg&fit=crop",
-    tag: "BESTSELLER",
-    tagColor: "#f59e0b",
-  },
-  {
-    _id: "ff3",
-    title: "Cheat Day Combo",
-    subtitle: "Burger + Fries + Shake",
-    image:
-      "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=720&q=72&fm=jpg&fit=crop",
-    tag: "COMBO OFFER",
-    tagColor: "#059669",
-  },
-];
 
 function BannerSlideImage({
   rawUri,
@@ -94,25 +65,18 @@ export default function Banner({ onShopNow: _onShopNow }: { onShopNow?: () => vo
     }, [dispatch, items.length, lastFetched])
   );
 
-  const bannerData =
-    items && items.length > 0
-      ? items.map((item: BannerType) => ({
-          _id: item._id,
-          title: item.title ?? "Fast Food Feast",
-          subtitle: "Fresh & Delicious, Delivered Fast",
-          rawImage:
-            item.image && item.image.startsWith("http")
-              ? item.image
-              : FASTFOOD_BANNERS[0].image,
-          tag: "FEATURED",
-          tagColor: "#059669",
-        }))
-      : !loading
-      ? FASTFOOD_BANNERS.map((item) => ({
-          ...item,
-          rawImage: item.image,
-        }))
-      : [];
+  const bannerData = (items ?? []).map((item: BannerType) => ({
+    _id: item._id,
+    title: item.title ?? "",
+    subtitle: item.subtitle ?? "",
+    rawImage: item.image
+      ? item.image.startsWith("http")
+        ? item.image
+        : `${API_BASE_URL}${item.image.startsWith("/") ? "" : "/"}${item.image}`
+      : "",
+    tag: "FEATURED",
+    tagColor: "#059669",
+  }));
 
   useEffect(() => {
     if (currentIndex.current >= bannerData.length) {
@@ -137,7 +101,7 @@ export default function Banner({ onShopNow: _onShopNow }: { onShopNow?: () => vo
   }, [bannerData.length]);
 
   if (bannerData.length === 0) {
-    return <View style={[styles.wrapper, { height: BANNER_HEIGHT }]} />;
+    return loading ? <View style={[styles.wrapper, { height: BANNER_HEIGHT }]} /> : null;
   }
 
   return (

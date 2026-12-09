@@ -2,64 +2,72 @@ import Appbar from '@/components/appbar';
 import BottomBar from '@/components/bottombar';
 import ToastHost from '@/components/toast-host';
 import ConfirmDialogHost from '@/components/confirm-dialog-host';
+import MaintenanceScreen from '@/components/maintenance-screen';
 import { store } from '@/store/store';
 import { setAuth } from '@/store/slices/authSlice';
-import { setCart } from '@/store/slices/cartSlice';
-import { setFavourites } from '@/store/slices/favouriteSlice';
+import { startShoppingPersistence } from '@/store/shoppingPersistence';
 import { fetchBanners, setBanners } from '@/store/slices/bannerSlice';
 import { fetchCategories, setCategories } from '@/store/slices/categorySlice';
 import { fetchProducts, setProducts } from '@/store/slices/productSlice';
-import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { useAppDispatch } from '@/store/hooks';
 import { loadSession } from '@/config/session';
 import { getImageUrl, prefetchImages } from '@/config/image';
 import {
   getCachedBanners,
   getCachedCategories,
   getCachedProducts,
-  getSavedCart,
-  getSavedFavourites,
-  setSavedCart,
-  setSavedFavourites,
 } from '@/config/prefs';
 import { useThemeColors } from '@/config/theme';
-import { Stack, usePathname } from 'expo-router';
+import { Stack, usePathname, useRootNavigationState, useRouter } from 'expo-router';
 import Head from 'expo-router/head';
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Provider } from 'react-redux';
 
+const AUTH_PATHS = new Set(['/login', '/register', '/verify', '/forgot', '/reset']);
+
 function SessionLoader() {
   const dispatch = useAppDispatch();
-  const cartItems = useAppSelector((state) => state.cart.items);
-  const favItems = useAppSelector((state) => state.favourite.items);
-  const hydratedRef = useRef(false);
+  const router = useRouter();
+  const pathname = usePathname();
+  const navigationKey = useRootNavigationState()?.key;
+  const checkedLogin = useRef(false);
+  const [sessionLoaded, setSessionLoaded] = useState(false);
 
   useEffect(() => {
+    if (Platform.OS !== 'web' || !navigationKey || !sessionLoaded || checkedLogin.current) return;
+
+    checkedLogin.current = true;
+    if (!store.getState().auth.token && !AUTH_PATHS.has(pathname)) {
+      router.replace('/login');
+    }
+  }, [navigationKey, pathname, router, sessionLoaded]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let stopShopping: (() => void) | undefined;
     // Kick off live network fetches immediately at app launch in parallel with cache hydration
     dispatch(fetchBanners());
     dispatch(fetchCategories());
     dispatch(fetchProducts());
 
+    const sessionPromise = loadSession().then((session) => {
+      if (cancelled) return null;
+      if (session?.token && session?.user && !store.getState().auth.token) {
+        dispatch(setAuth({ user: session.user, token: session.token }));
+      }
+      setSessionLoaded(true);
+      return session;
+    });
+
     Promise.all([
-      loadSession(),
-      getSavedCart(),
-      getSavedFavourites(),
+      sessionPromise,
       getCachedBanners(),
       getCachedCategories(),
       getCachedProducts(),
-    ]).then(([session, savedCart, savedFavs, cachedBanners, cachedCategories, cachedProducts]) => {
-      if (session?.token && session?.user) {
-        dispatch(
-          setAuth({ user: session.user, token: session.token })
-        );
-      }
-      if (savedCart.length > 0) {
-        dispatch(setCart(savedCart));
-      }
-      if (savedFavs.length > 0) {
-        dispatch(setFavourites(savedFavs));
-      }
+    ]).then(async ([session, cachedBanners, cachedCategories, cachedProducts]) => {
+      if (cancelled) return;
       if (cachedBanners.length > 0) {
         dispatch(setBanners(cachedBanners));
       }
@@ -75,21 +83,14 @@ function SessionLoader() {
         ...cachedProducts.map((p) => getImageUrl(p.images?.[0], 400)),
       ];
       prefetchImages(urls);
-      hydratedRef.current = true;
+      stopShopping = await startShoppingPersistence(session?.user?._id, () => cancelled);
+      if (cancelled) stopShopping?.();
     });
+    return () => {
+      cancelled = true;
+      stopShopping?.();
+    };
   }, [dispatch]);
-
-  useEffect(() => {
-    if (hydratedRef.current) {
-      setSavedCart(cartItems);
-    }
-  }, [cartItems]);
-
-  useEffect(() => {
-    if (hydratedRef.current) {
-      setSavedFavourites(favItems);
-    }
-  }, [favItems]);
 
   return null;
 }
@@ -102,7 +103,7 @@ function MainAppContent() {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       document.title = 'FOODHUB';
       try {
-        const asset: any = require('../../assets/images/favicon.png');
+        const asset: any = require('../../assets/images/foodicon.png');
         const href =
           typeof asset === 'string' ? asset : asset?.uri || asset?.default;
         if (href) {
@@ -139,6 +140,7 @@ function MainAppContent() {
       <BottomBar />
       <ToastHost />
       <ConfirmDialogHost />
+      <MaintenanceScreen />
     </View>
   );
 }

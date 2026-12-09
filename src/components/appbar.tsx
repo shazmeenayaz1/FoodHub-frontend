@@ -39,12 +39,14 @@ export default function Appbar() {
     >
       {/* Left Logo */}
       <Image
-        source={require('../../assets/images/slogoo.png')}
+        source={require('../../assets/images/foodicon.png')}
         style={styles.logo}
       />
 
       {/* Center Title */}
-      <Text style={[styles.title, { color: theme.headerText }]}>FOODHUB</Text>
+      <View pointerEvents="none" style={[styles.titleContainer, { top: insets.top }]}>
+        <Text style={[styles.title, { color: theme.headerText }]}>FOODHUB</Text>
+      </View>
 
       {/* Right Icons */}
       <View style={styles.iconContainer}>
@@ -90,9 +92,19 @@ const styles = StyleSheet.create({
   },
 
   logo: {
-    width: 30,
-    height: 30,
+    width: 40,
+    height: 40,
+    marginHorizontal: -5,
     resizeMode: 'contain',
+  },
+
+  titleContainer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   title: {

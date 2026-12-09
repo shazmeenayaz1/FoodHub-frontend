@@ -77,8 +77,7 @@ export default function ProductDes() {
     useDirect || isFallbackItem
       ? getDirectImageUrl(rawUri, 720)
       : getImageUrl(rawUri, 720);
-  const discount =
-    product.stock > 0 ? `${Math.min(product.stock, 30)}% OFF` : null;
+  const discount = product.discountPercent ? `${product.discountPercent}% OFF` : null;
   const categoryName =
     typeof product.category === "object" && product.category
       ? product.category.name
@@ -151,7 +150,12 @@ export default function ProductDes() {
         )}
 
         <View style={styles.row}>
-          <Text style={styles.price}>Rs. {product.price}</Text>
+          {!!product.discountPercent && (
+            <Text style={{ color: theme.subText }}>
+              <Text style={{ textDecorationLine: "line-through" }}>Rs. {product.price}</Text>
+            </Text>
+          )}
+          <Text style={styles.price}>Rs. {product.salePrice ?? product.price}</Text>
           {product.stock > 0 ? (
             <Text style={styles.stock}>{product.stock} in stock</Text>
           ) : (

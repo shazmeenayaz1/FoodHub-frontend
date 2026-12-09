@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -334,11 +334,11 @@ function ImageEditorModal({
           {/* Center / Reset */}
           <View style={styles.editorQuickRow}>
             <TouchableOpacity style={styles.editorQuickBtn} onPress={center}>
-              <Ionicons name="locate-outline" size={15} color="#ff6600" />
+              <Ionicons name="locate-outline" size={15} color="#111111" />
               <Text style={styles.editorQuickText}>Center</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.editorQuickBtn} onPress={reset}>
-              <Ionicons name="refresh-outline" size={15} color="#ff6600" />
+              <Ionicons name="refresh-outline" size={15} color="#111111" />
               <Text style={styles.editorQuickText}>Reset</Text>
             </TouchableOpacity>
           </View>
@@ -387,13 +387,16 @@ export default function AdminAdd() {
   const [description, setDescription] = useState("");
   const [price, setPrice] = useState("");
   const [stock, setStock] = useState("0");
+  const originalStock = useRef<number | null>(null);
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [link, setLink] = useState("");
   const [image, setImage] = useState<string | null>(null);
   const [existingImage, setExistingImage] = useState<string | null>(null);
   const [categories, setCategories] = useState<any[]>([]);
+  const [categoryStatus, setCategoryStatus] = useState<"loading" | "ready" | "error">("loading");
   const [loading, setLoading] = useState(!!id);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   // Inline image editor state (drag + zoom on the preview tile).
   const [natural, setNatural] = useState({ w: 0, h: 0 });
   const [zoom, setZoom] = useState(1);
@@ -420,14 +423,25 @@ export default function AdminAdd() {
       : "Banner"
   }`;
 
-  // Products need a category — load existing ones for the picker.
+  const loadCategories = useCallback(async () => {
+    setCategoryStatus("loading");
+    try {
+      const response = await apiGet<any[]>(API_PATHS.categories.list);
+      if (!response.success || !Array.isArray(response.data)) {
+        throw new Error("Categories could not be loaded");
+      }
+      setCategories(response.data);
+      setCategoryStatus("ready");
+    } catch {
+      setCategoryStatus("error");
+    }
+  }, []);
+
   useEffect(() => {
     if (type === "product") {
-      apiGet<any>(API_PATHS.categories.list)
-        .then((res) => setCategories(res.data ?? []))
-        .catch(() => setCategories([]));
+      void loadCategories();
     }
-  }, [type]);
+  }, [type, loadCategories]);
 
   // Edit mode — load the existing item and prefill the form.
   useEffect(() => {
@@ -454,7 +468,8 @@ export default function AdminAdd() {
         setName(item.name ?? item.title ?? "");
         setDescription(item.description ?? "");
         setPrice(item.price != null ? String(item.price) : "");
-        setStock(item.stock != null ? String(item.stock) : "0");
+        originalStock.current = Number(item.stock ?? 0);
+        setStock(String(originalStock.current));
         setCategoryId(
           typeof item.category === "object" && item.category
             ? item.category._id
@@ -466,7 +481,8 @@ export default function AdminAdd() {
         setExistingImage(item.image ?? item.images?.[0] ?? null);
       } catch (e: any) {
         showToast(e?.message || "Could not load item", "error");
-        router.back();
+        if (router.canGoBack()) router.back();
+        else router.replace("/admin");
       } finally {
         setLoading(false);
       }
@@ -635,7 +651,7 @@ export default function AdminAdd() {
       if (!price || !Number.isFinite(p) || p <= 0)
         return "Please enter a valid price";
       const s = Number(stock);
-      if (stock !== "" && (!Number.isFinite(s) || s < 0))
+      if (!Number.isSafeInteger(s) || s < 0)
         return "Please enter a valid stock quantity";
       if (!categoryId) return "Please select a category";
     } else if (type === "category") {
@@ -649,12 +665,14 @@ export default function AdminAdd() {
   };
 
   const handleSave = async () => {
+    if (savingRef.current) return;
     const error = validate();
     if (error) {
       showToast(error, "error");
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     try {
       // Crop the image to EXACTLY what the user framed (drag + zoom).
@@ -676,7 +694,12 @@ export default function AdminAdd() {
         formData.append("name", name.trim());
         formData.append("description", description.trim());
         formData.append("price", String(Number(price)));
-        formData.append("stock", String(Number(stock) || 0));
+        if (originalStock.current !== Number(stock)) {
+          formData.append("stock", String(Number(stock)));
+          if (originalStock.current !== null) {
+            formData.append("expectedStock", String(originalStock.current));
+          }
+        }
         formData.append("category", categoryId!);
         if (finalImage)
           await appendImageToFormData(formData, finalImage, "images");
@@ -704,24 +727,23 @@ export default function AdminAdd() {
           token || undefined,
           "PUT"
         );
-        showToast(`${title} updated successfully!`);
       } else {
         await apiUpload(ADD_PATHS[type], formData, token || undefined);
-        showToast(`${title} added successfully!`);
       }
+      const itemLabel = type.charAt(0).toUpperCase() + type.slice(1);
+      showToast(`${itemLabel} ${isEdit ? "updated" : "added"} successfully.`);
       if (type === "product") dispatch(fetchProducts());
       else if (type === "category") dispatch(fetchCategories());
       else dispatch(fetchBanners());
-      setTimeout(() => {
-        if (router.canGoBack()) router.back();
-        else router.replace("/admin");
-      }, 800);
+      if (router.canGoBack()) router.back();
+      else router.replace("/admin");
     } catch (e: any) {
       showToast(
         e?.message || `Could not ${isEdit ? "update" : "add"} item`,
         "error"
       );
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -750,7 +772,7 @@ export default function AdminAdd() {
 
       {loading ? (
         <View style={styles.loader}>
-          <ActivityIndicator size="large" color="#ff6600" />
+          <ActivityIndicator size="large" color="#111111" />
           <Text style={styles.loaderText}>Loading…</Text>
         </View>
       ) : (
@@ -795,7 +817,7 @@ export default function AdminAdd() {
               onPress={chooseImage}
               activeOpacity={0.85}
             >
-              <Ionicons name="image-outline" size={38} color="#9ca3af" />
+              <Ionicons name="image-outline" size={38} color="#a2a2a2" />
               <Text style={styles.imagePickerText}>
                 {type === "banner" ? "Add Banner Image" : "Add Image"}
               </Text>
@@ -832,21 +854,21 @@ export default function AdminAdd() {
                 style={styles.previewActionBtn}
                 onPress={centerEditor}
               >
-                <Ionicons name="locate-outline" size={14} color="#ff6600" />
+                <Ionicons name="locate-outline" size={14} color="#111111" />
                 <Text style={styles.previewActionText}>Center</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.previewActionBtn}
                 onPress={resetEditor}
               >
-                <Ionicons name="refresh-outline" size={14} color="#ff6600" />
+                <Ionicons name="refresh-outline" size={14} color="#111111" />
                 <Text style={styles.previewActionText}>Reset</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.previewActionBtn}
                 onPress={chooseImage}
               >
-                <Ionicons name="refresh-outline" size={14} color="#ff6600" />
+                <Ionicons name="refresh-outline" size={14} color="#111111" />
                 <Text style={styles.previewActionText}>Replace</Text>
               </TouchableOpacity>
             </View>
@@ -860,7 +882,7 @@ export default function AdminAdd() {
           value={name}
           onChangeText={setName}
           placeholder={type === "banner" ? "e.g. New Combo Offer" : "Enter name"}
-          placeholderTextColor="#9ca3af"
+          placeholderTextColor="#a2a2a2"
         />
 
         {/* Description (product / category) */}
@@ -876,7 +898,7 @@ export default function AdminAdd() {
                   ? "Enter product description"
                   : "Enter category description (optional)"
               }
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor="#a2a2a2"
               multiline
               numberOfLines={4}
               textAlignVertical="top"
@@ -894,7 +916,7 @@ export default function AdminAdd() {
                 value={price}
                 onChangeText={setPrice}
                 placeholder="e.g. 450"
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor="#a2a2a2"
                 keyboardType="numeric"
               />
             </View>
@@ -905,7 +927,7 @@ export default function AdminAdd() {
                 value={stock}
                 onChangeText={setStock}
                 placeholder="e.g. 50"
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor="#a2a2a2"
                 keyboardType="numeric"
               />
             </View>
@@ -916,7 +938,13 @@ export default function AdminAdd() {
         {type === "product" && (
           <>
             <Text style={styles.label}>Category *</Text>
-            {categories.length === 0 ? (
+            {categoryStatus === "loading" ? (
+              <Text style={styles.hint}>Loading categories…</Text>
+            ) : categoryStatus === "error" ? (
+              <TouchableOpacity accessibilityRole="button" onPress={loadCategories}>
+                <Text style={styles.categoryRetry}>Could not load categories. Tap to retry.</Text>
+              </TouchableOpacity>
+            ) : categories.length === 0 ? (
               <Text style={styles.hint}>
                 No categories yet. Add a category first from the admin panel,
                 then come back to add products.
@@ -931,6 +959,7 @@ export default function AdminAdd() {
                       style={[styles.chip, selected && styles.chipSelected]}
                       onPress={() => setCategoryId(c._id)}
                       activeOpacity={0.8}
+                      accessibilityState={{ selected }}
                     >
                       <Text
                         style={[
@@ -957,7 +986,7 @@ export default function AdminAdd() {
               value={link}
               onChangeText={setLink}
               placeholder="https://example.com/offer"
-              placeholderTextColor="#9ca3af"
+              placeholderTextColor="#a2a2a2"
               autoCapitalize="none"
               keyboardType="url"
             />
@@ -968,7 +997,8 @@ export default function AdminAdd() {
         <TouchableOpacity
           style={styles.saveBtn}
           onPress={handleSave}
-          disabled={saving}
+          disabled={saving || (type === "product" && categoryStatus !== "ready")}
+          accessibilityState={{ busy: saving, disabled: saving || (type === "product" && categoryStatus !== "ready") }}
           activeOpacity={0.85}
         >
           {saving ? (
@@ -986,10 +1016,10 @@ export default function AdminAdd() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#F5F5F5",
+    backgroundColor: "#f5f5f5",
   },
   header: {
-    backgroundColor: "#000",
+    backgroundColor: "#000000",
     paddingTop: 50,
     paddingBottom: 16,
     paddingHorizontal: 16,
@@ -1000,6 +1030,8 @@ const styles = StyleSheet.create({
   backBtn: {
     width: 32,
     height: 32,
+    borderRadius: 10,
+    backgroundColor: "#222222",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1011,6 +1043,9 @@ const styles = StyleSheet.create({
   content: {
     padding: 20,
     paddingBottom: 50,
+    maxWidth: 640,
+    width: "100%",
+    alignSelf: "center",
   },
   imageEditor: {
     alignSelf: "center",
@@ -1023,12 +1058,12 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: "#e5e7eb",
+    borderColor: "#e7e7e7",
     userSelect: "none",
   },
   editorHintInline: {
     fontSize: 12,
-    color: "#6b7280",
+    color: "#727272",
     textAlign: "center",
     marginBottom: 8,
   },
@@ -1036,7 +1071,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1046,12 +1081,12 @@ const styles = StyleSheet.create({
   imagePickerText: {
     fontSize: 15,
     fontWeight: "700",
-    color: "#4b5563",
+    color: "#545454",
     marginTop: 8,
   },
   imagePickerHint: {
     fontSize: 12,
-    color: "#9ca3af",
+    color: "#a2a2a2",
     marginTop: 4,
   },
   cameraBadge: {
@@ -1061,14 +1096,14 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
     alignItems: "center",
     justifyContent: "center",
   },
   label: {
     fontSize: 15,
     fontWeight: "700",
-    color: "#374151",
+    color: "#404040",
     marginBottom: 8,
     marginTop: 6,
   },
@@ -1078,10 +1113,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 13,
     fontSize: 15,
-    color: "#111827",
+    color: "#181818",
     marginBottom: 18,
     borderWidth: 1,
-    borderColor: "#e5e7eb",
+    borderColor: "#e7e7e7",
   },
   textArea: {
     minHeight: 90,
@@ -1095,8 +1130,8 @@ const styles = StyleSheet.create({
   },
   hint: {
     fontSize: 13,
-    color: "#6b7280",
-    backgroundColor: "#fff1e6",
+    color: "#727272",
+    backgroundColor: "#f3f3f3",
     borderRadius: 10,
     padding: 12,
     marginBottom: 18,
@@ -1114,22 +1149,27 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: "#fff",
     borderWidth: 1,
-    borderColor: "#e5e7eb",
+    borderColor: "#e7e7e7",
   },
   chipSelected: {
-    backgroundColor: "#ff6600",
-    borderColor: "#ff6600",
+    backgroundColor: "#111111",
+    borderColor: "#111111",
   },
   chipText: {
     fontSize: 13,
     fontWeight: "700",
-    color: "#374151",
+    color: "#404040",
   },
   chipTextSelected: {
     color: "#fff",
   },
+  categoryRetry: {
+    color: "#474747",
+    paddingVertical: 8,
+    fontWeight: "700",
+  },
   saveBtn: {
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
     borderRadius: 14,
     paddingVertical: 15,
     alignItems: "center",
@@ -1153,7 +1193,7 @@ const styles = StyleSheet.create({
   },
   loaderText: {
     marginTop: 12,
-    color: "#6b7280",
+    color: "#727272",
     fontWeight: "600",
   },
   previewActions: {
@@ -1169,14 +1209,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "#fff",
     borderWidth: 1,
-    borderColor: "#ff6600",
+    borderColor: "#111111",
     borderRadius: 16,
     paddingVertical: 6,
     paddingHorizontal: 12,
     gap: 4,
   },
   previewActionText: {
-    color: "#ff6600",
+    color: "#111111",
     fontSize: 12,
     fontWeight: "800",
   },
@@ -1200,11 +1240,11 @@ const styles = StyleSheet.create({
   editorTitle: {
     fontSize: 18,
     fontWeight: "800",
-    color: "#111827",
+    color: "#181818",
   },
   editorHint: {
     fontSize: 12,
-    color: "#6b7280",
+    color: "#727272",
     marginTop: 4,
     marginBottom: 14,
   },
@@ -1226,7 +1266,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1235,7 +1275,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     fontSize: 15,
     fontWeight: "800",
-    color: "#111827",
+    color: "#181818",
   },
   editorQuickRow: {
     flexDirection: "row",
@@ -1250,11 +1290,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: "#ff6600",
+    borderColor: "#111111",
     backgroundColor: "#fff",
   },
   editorQuickText: {
-    color: "#ff6600",
+    color: "#111111",
     fontSize: 13,
     fontWeight: "800",
   },
@@ -1272,10 +1312,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   editorBtnCancel: {
-    backgroundColor: "#e5e7eb",
+    backgroundColor: "#e7e7e7",
   },
   editorBtnApply: {
-    backgroundColor: "#ff6600",
+    backgroundColor: "#111111",
   },
   editorBtnText: {
     color: "#fff",
@@ -1283,6 +1323,6 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
   editorBtnTextDark: {
-    color: "#374151",
+    color: "#404040",
   },
 });

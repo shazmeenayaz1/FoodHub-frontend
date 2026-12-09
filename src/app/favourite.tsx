@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback } from "react";
 import {
   View,
   Text,
@@ -8,7 +8,8 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import Ionicons from "@react-native-vector-icons/ionicons";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
+import { fetchProducts } from "@/store/slices/productSlice";
 import BackBar from "@/components/backbar";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { addToCart } from "@/store/slices/cartSlice";
@@ -26,6 +27,12 @@ export default function Favourite() {
   const dispatch = useAppDispatch();
   const theme = useThemeColors();
   const favourites = useAppSelector((state) => state.favourite.items);
+  const catalog = useAppSelector((state) => state.product.items);
+  const latest = new Map(catalog.map((product) => [product._id, product]));
+  const currentFavourites = favourites.map((product) => latest.get(product._id) ?? product);
+  useFocusEffect(useCallback(() => {
+    void dispatch(fetchProducts());
+  }, [dispatch]));
 
   const handleRemove = (id: string) => {
     dispatch(removeFavourite(id));
@@ -80,7 +87,7 @@ export default function Favourite() {
         </View>
       ) : (
         <FlatList
-          data={favourites}
+          data={currentFavourites}
           keyExtractor={(item) => item._id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
@@ -125,7 +132,13 @@ export default function Favourite() {
                       {categoryName}
                     </Text>
                   )}
-                  <Text style={styles.price}>Rs. {item.price}</Text>
+                  <Text style={styles.price}>Rs. {item.salePrice ?? item.price}</Text>
+                  {!!item.discountPercent && (
+                    <Text style={{ color: theme.subText }}>
+                      <Text style={{ textDecorationLine: "line-through" }}>Rs. {item.price}</Text>
+                      {"  "}{item.discountPercent}% off
+                    </Text>
+                  )}
 
                   <View style={styles.actions}>
                     <TouchableOpacity

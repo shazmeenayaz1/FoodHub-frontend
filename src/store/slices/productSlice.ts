@@ -14,13 +14,6 @@ interface ProductState {
   selectedError: string | null;
 }
 
-const FALLBACK_PRODUCTS: Product[] = [
-  { _id: "fallback-1", name: "Classic Cheeseburger", description: "Juicy beef patty with cheddar and house sauce.", price: 350, category: "Burgers", images: ["https://images.unsplash.com/photo-1550547660-d9450f859349?w=400&q=65&fm=jpg&fit=crop"], stock: 50 },
-  { _id: "fallback-2", name: "Pepperoni Pizza", description: "Loaded with pepperoni and mozzarella.", price: 900, category: "Pizzas", images: ["https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?w=400&q=65&fm=jpg&fit=crop"], stock: 25 },
-  { _id: "fallback-3", name: "Grilled Chicken Sandwich", description: "Grilled chicken with fresh vegetables.", price: 420, category: "Sandwiches", images: ["https://images.unsplash.com/photo-1528735602780-2552fd46c7af?w=400&q=65&fm=jpg&fit=crop"], stock: 40 },
-  { _id: "fallback-4", name: "Golden French Fries", description: "Crispy golden fries with signature seasoning.", price: 200, category: "Fries & Sides", images: ["https://images.unsplash.com/photo-1573080496219-bb080dd4f877?w=400&q=65&fm=jpg&fit=crop"], stock: 100 },
-];
-
 const initialState: ProductState = {
   items: [],
   loading: true,
@@ -30,6 +23,15 @@ const initialState: ProductState = {
   selectedLoading: false,
   selectedError: null,
 };
+
+export const withProductDiscount = <T extends Pick<Product, "_id" | "price">>(
+  product: T,
+  percent: number,
+) => ({
+  ...product,
+  discountPercent: percent,
+  salePrice: Math.round(product.price * (100 - percent)) / 100,
+});
 
 export const fetchProducts = createAsyncThunk(
   "product/fetchProducts",
@@ -47,10 +49,10 @@ export const fetchProducts = createAsyncThunk(
         return rejectWithValue(json.message ?? "Failed to fetch products");
       }
 
-      const list = json.data?.length ? json.data : FALLBACK_PRODUCTS;
-      if (json.data?.length) {
-        setCachedProducts(json.data);
-        prefetchImages(json.data.map((p) => getImageUrl(p.images?.[0], 400)));
+      const list = json.data ?? [];
+      if (list.length > 0) {
+        setCachedProducts(list);
+        prefetchImages(list.map((p) => getImageUrl(p.images?.[0], 400)));
       }
       return list;
     } catch (error) {
@@ -64,11 +66,6 @@ export const fetchProducts = createAsyncThunk(
 export const fetchProductById = createAsyncThunk(
   "product/fetchProductById",
   async (id: string, { rejectWithValue }) => {
-    const fallback = FALLBACK_PRODUCTS.find((p) => p._id === id);
-    if (fallback) {
-      return fallback;
-    }
-
     try {
       const response = await fetch(api.products.getById(id));
 
@@ -95,6 +92,19 @@ const productSlice = createSlice({
   name: "product",
   initialState,
   reducers: {
+    updateCatalogDiscount: (
+      state,
+      action: PayloadAction<{ percent: number; productIds: string[] | null }>
+    ) => {
+      const { percent, productIds } = action.payload;
+      const ids = productIds ? new Set(productIds) : null;
+      state.items = state.items.map((product) =>
+        !ids || ids.has(product._id) ? withProductDiscount(product, percent) : product
+      );
+      if (state.selected && (!ids || ids.has(state.selected._id))) {
+        state.selected = withProductDiscount(state.selected, percent);
+      }
+    },
     setProducts: (state, action: PayloadAction<Product[]>) => {
       if (state.items.length === 0 && action.payload.length > 0) {
         state.items = action.payload;
@@ -118,12 +128,9 @@ const productSlice = createSlice({
         state.error = null;
         state.lastFetched = Date.now();
       })
-      .addCase(fetchProducts.rejected, (state) => {
+      .addCase(fetchProducts.rejected, (state, action) => {
         state.loading = false;
-        if (state.items.length === 0) {
-          state.items = FALLBACK_PRODUCTS;
-        }
-        state.error = null;
+        state.error = (action.payload as string) ?? "Failed to fetch products";
       })
       .addCase(fetchProductById.pending, (state) => {
         state.selectedLoading = true;
@@ -140,6 +147,6 @@ const productSlice = createSlice({
   },
 });
 
-export const { setProducts, clearSelectedProduct } = productSlice.actions;
+export const { setProducts, clearSelectedProduct, updateCatalogDiscount } = productSlice.actions;
 
 export default productSlice.reducer;
